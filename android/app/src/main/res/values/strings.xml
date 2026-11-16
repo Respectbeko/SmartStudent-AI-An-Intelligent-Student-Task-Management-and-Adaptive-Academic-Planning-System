@@ -1,0 +1,48 @@
+<resources>
+    <string name="app_name">SmartStudent AI</string>
+
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_chat">Assistant</string>
+
+    <string name="action_retry">Retry</string>
+    <string name="action_back">Back</string>
+    <string name="action_send">Send</string>
+    <string name="state_loading">Loading</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+
+    <string name="dashboard_greeting">Welcome back</string>
+    <string name="dashboard_subtitle">Here is your academic overview</string>
+    <string name="dashboard_due_today">Due today</string>
+    <string name="dashboard_overdue">Overdue</string>
+    <string name="dashboard_completed">Completed</string>
+    <string name="dashboard_upcoming">Upcoming deadlines</string>
+    <string name="dashboard_no_upcoming">You\'re all caught up. Nothing else is due.</string>
+    <string name="dashboard_ask_assistant">Ask the AI assistant</string>
+    <string name="dashboard_empty">No tasks yet. Your deadlines will show up here.</string>
+
+    <string name="tasks_title">My tasks</string>
+    <string name="tasks_filter_all">All</string>
+    <string name="tasks_filter_open">Open</string>
+    <string name="tasks_filter_done">Completed</string>
+    <string name="tasks_empty">No tasks match this filter.</string>
+    <string name="task_due">Due %1$s</string>
+    <string name="task_detail_title">Task details</string>
+    <string name="task_detail_course">Course</string>
+    <string name="task_detail_due">Due</string>
+    <string name="task_detail_priority">Priority</string>
+    <string name="task_detail_status">Status</string>
+    <string name="task_not_found">This task could not be found.</string>
+
+    <string name="priority_low">Low</string>
+    <string name="priority_medium">Medium</string>
+    <string name="priority_high">High</string>
+    <string name="status_todo">To do</string>
+    <string name="status_in_progress">In progress</string>
+    <string name="status_done">Done</string>
+
+    <string name="chat_title">AI assistant</string>
+    <string name="chat_empty">Ask about your tasks, deadlines or study plan.</string>
+    <string name="chat_input_hint">Message the assistant</string>
+    <string name="chat_not_connected">The assistant isn\'t connected yet. Replies will work once the backend chat endpoint is available.</string>
+</resources>

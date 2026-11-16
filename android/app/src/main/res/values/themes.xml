@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window-level theme only; all in-app styling lives in ui/theme (Compose Material 3). -->
+    <style name="Theme.SmartStudent" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

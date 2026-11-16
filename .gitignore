@@ -1,0 +1,30 @@
+# ---- IDEs ----
+.idea/
+*.iml
+.vscode/
+*.swp
+
+# ---- Android / Gradle ----
+local.properties
+.gradle/
+.kotlin/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+*.keystore
+*.jks
+google-services.json
+
+# ---- Secrets ----
+.env
+.env.*
+
+# ---- OS ----
+.DS_Store
+Thumbs.db

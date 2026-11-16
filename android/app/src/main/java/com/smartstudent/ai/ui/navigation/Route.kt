@@ -1,0 +1,29 @@
+package com.smartstudent.ai.ui.navigation
+
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import com.smartstudent.ai.R
+import kotlinx.serialization.Serializable
+
+/**
+ * Type-safe navigation destinations. Add later-sprint screens (study plan, documents, …) here,
+ * then register them in [SmartStudentNavHost].
+ */
+@Serializable
+sealed interface Route {
+    @Serializable data object Dashboard : Route
+    @Serializable data object Tasks : Route
+    @Serializable data object Chat : Route
+    @Serializable data class TaskDetail(val taskId: String) : Route
+}
+
+/** Destinations shown in the bottom navigation bar, in display order. */
+enum class TopLevelDestination(
+    val route: Route,
+    @param:DrawableRes val icon: Int,
+    @param:StringRes val label: Int,
+) {
+    DASHBOARD(Route.Dashboard, R.drawable.ic_home, R.string.nav_dashboard),
+    TASKS(Route.Tasks, R.drawable.ic_tasks, R.string.nav_tasks),
+    CHAT(Route.Chat, R.drawable.ic_chat, R.string.nav_chat),
+}
