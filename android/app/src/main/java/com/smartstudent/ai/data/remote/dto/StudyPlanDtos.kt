@@ -31,6 +31,15 @@ data class StudySessionDto(
     val rationale: String? = null,
 )
 
+/** v0.2: an open task the planner couldn't fit into the requested window. */
+@Serializable
+data class UnscheduledTaskDto(
+    @SerialName("task_id") val taskId: String,
+    val title: String,
+    /** Short AI explanation, e.g. "Needs about 6 h but only 2 h are free before the deadline." */
+    val reason: String? = null,
+)
+
 @Serializable
 data class StudyPlanDto(
     val id: String,
@@ -39,4 +48,5 @@ data class StudyPlanDto(
     val sessions: List<StudySessionDto> = emptyList(),
     /** Overall AI summary of the plan, shown above the sessions. */
     val summary: String? = null,
+    val unscheduled: List<UnscheduledTaskDto> = emptyList(),
 )

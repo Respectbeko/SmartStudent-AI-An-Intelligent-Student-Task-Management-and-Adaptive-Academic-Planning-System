@@ -13,11 +13,12 @@ import retrofit2.http.POST
 import retrofit2.http.Part
 import retrofit2.http.Path
 
-/** Sprint 4 (contract proposal): PDF upload and the RAG academic assistant. */
+/** Sprint 4 (contract proposal): document upload (PDF, DOCX, XLSX, images) and the RAG academic assistant. */
 interface DocumentApi {
     /**
-     * Multipart upload with a single part named `file` (application/pdf). Returns 202 with the
-     * document in PROCESSING; poll [getDocument] until READY or FAILED. 413 if too large, 415 if not a PDF.
+     * Multipart upload with a single part named `file`, whose Content-Type is one of
+     * [com.smartstudent.ai.data.remote.dto.DocumentMimeTypes]. Returns 202 with the document in
+     * PROCESSING; poll [getDocument] until READY or FAILED. 413 if too large, 415 if the type isn't supported.
      */
     @Multipart
     @POST("documents")

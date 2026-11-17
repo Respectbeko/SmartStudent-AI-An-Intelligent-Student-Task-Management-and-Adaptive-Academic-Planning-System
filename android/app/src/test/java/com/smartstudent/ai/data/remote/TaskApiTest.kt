@@ -1,6 +1,8 @@
 package com.smartstudent.ai.data.remote
 
 import com.smartstudent.ai.data.remote.api.TaskApi
+import com.smartstudent.ai.data.remote.dto.ConfirmProposalsRequest
+import com.smartstudent.ai.data.remote.dto.ConfirmedProposalDto
 import com.smartstudent.ai.data.remote.dto.TaskCreateRequest
 import com.smartstudent.ai.data.remote.dto.TaskStatusDto
 import kotlinx.coroutines.test.runTest
@@ -76,6 +78,22 @@ class TaskApiTest {
             """{"title":"Essay","due_at":"2026-11-20T10:00:00Z","priority":"medium"}""",
             request.body?.utf8(),
         )
+    }
+
+    @Test
+    fun `confirmProposals posts to the proposals path and returns created tasks`() = runTest {
+        enqueueJson("[$taskJson]", code = 201)
+
+        val created = api.confirmProposals(
+            ConfirmProposalsRequest(
+                listOf(ConfirmedProposalDto(proposalId = "pt1", title = "Essay", dueAt = "2026-11-20T10:00:00Z")),
+            ),
+        )
+
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/tasks/proposals/confirm", request.target)
+        assertEquals("Essay", created.single().title)
     }
 
     @Test

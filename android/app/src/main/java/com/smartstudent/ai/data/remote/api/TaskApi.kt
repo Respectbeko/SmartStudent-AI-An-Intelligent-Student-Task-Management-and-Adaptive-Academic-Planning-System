@@ -1,7 +1,10 @@
 package com.smartstudent.ai.data.remote.api
 
+import com.smartstudent.ai.data.remote.dto.ConfirmProposalsRequest
 import com.smartstudent.ai.data.remote.dto.TaskCreateRequest
 import com.smartstudent.ai.data.remote.dto.TaskDto
+import com.smartstudent.ai.data.remote.dto.TaskExtractRequest
+import com.smartstudent.ai.data.remote.dto.TaskExtractResponse
 import com.smartstudent.ai.data.remote.dto.TaskUpdateRequest
 import retrofit2.Response
 import retrofit2.http.Body
@@ -37,4 +40,18 @@ interface TaskApi {
     /** Returns 204 No Content. */
     @DELETE("tasks/{id}")
     suspend fun deleteTask(@Path("id") id: String): Response<Unit>
+
+    /**
+     * Contract v0.2 proposal (Sprint 4). Asks the AI for tasks found in a ready document or a piece
+     * of text. Saves nothing. 404 for an unknown document, 409 if it isn't READY yet.
+     */
+    @POST("tasks/extract")
+    suspend fun extractTasks(@Body request: TaskExtractRequest): TaskExtractResponse
+
+    /**
+     * Contract v0.2 proposal. Saves the proposals the student accepted and returns 201 with the
+     * created tasks, in request order. 404 for an unknown proposal, 409 if one was already confirmed.
+     */
+    @POST("tasks/proposals/confirm")
+    suspend fun confirmProposals(@Body request: ConfirmProposalsRequest): List<TaskDto>
 }

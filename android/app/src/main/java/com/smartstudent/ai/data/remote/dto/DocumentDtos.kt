@@ -10,11 +10,25 @@ enum class DocumentStatusDto {
     @SerialName("failed") FAILED,
 }
 
+/** Upload types the backend accepts (contract v0.2). Use [all] for the file picker's MIME filter. */
+object DocumentMimeTypes {
+    const val PDF = "application/pdf"
+    const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    const val PNG = "image/png"
+    const val JPEG = "image/jpeg"
+
+    val all: List<String> = listOf(PDF, DOCX, XLSX, PNG, JPEG)
+}
+
 @Serializable
 data class DocumentDto(
     val id: String,
     val filename: String,
+    /** One of [DocumentMimeTypes]. A plain string, so a newly supported type never breaks decoding. */
+    @SerialName("content_type") val contentType: String,
     val status: DocumentStatusDto,
+    /** Null for XLSX and images. */
     @SerialName("page_count") val pageCount: Int? = null,
     /** User-facing reason when [status] is FAILED, e.g. "The PDF is password-protected." */
     @SerialName("error_message") val errorMessage: String? = null,
@@ -40,7 +54,10 @@ enum class AnswerStatusDto {
 data class CitationDto(
     @SerialName("document_id") val documentId: String,
     @SerialName("document_name") val documentName: String,
+    /** 1-based page for PDF and DOCX; null when pages don't apply. */
     val page: Int? = null,
+    /** v0.2: human-readable position when [page] doesn't apply, e.g. "Sheet 'Grades', rows 4–9". */
+    val location: String? = null,
     /** The quoted passage the answer relies on. */
     val excerpt: String,
 )

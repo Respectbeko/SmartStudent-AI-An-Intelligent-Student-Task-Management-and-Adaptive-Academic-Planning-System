@@ -15,6 +15,10 @@ data class ChatMessageDto(
     val role: ChatRoleDto,
     val content: String,
     @SerialName("created_at") val createdAt: String,
+    /** v0.2: sources when an assistant reply relies on the student's documents. */
+    val citations: List<CitationDto> = emptyList(),
+    /** v0.2: tasks the AI found in the conversation, waiting for the student to confirm. */
+    @SerialName("proposed_tasks") val proposedTasks: List<ProposedTaskDto> = emptyList(),
 )
 
 /** Body of `POST /chat/messages`. Omit [conversationId] to start a new conversation. */
