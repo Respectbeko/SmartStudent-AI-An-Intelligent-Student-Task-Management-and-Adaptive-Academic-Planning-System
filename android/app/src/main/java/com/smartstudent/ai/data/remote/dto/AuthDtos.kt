@@ -21,6 +21,8 @@ data class LoginRequest(
 data class TokenResponse(
     @SerialName("access_token") val accessToken: String,
     @SerialName("token_type") val tokenType: String = "bearer",
+    /** v0.3: lifetime in seconds, if the backend reports it. On any 401 the app asks the student to sign in again. */
+    @SerialName("expires_in") val expiresIn: Long? = null,
 )
 
 @Serializable

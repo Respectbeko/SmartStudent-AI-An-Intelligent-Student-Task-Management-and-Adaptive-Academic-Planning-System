@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.di.appContainer
 import com.smartstudent.ai.domain.model.Task
+import com.smartstudent.ai.domain.model.TaskDeadlineOrder
 import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.ui.common.UiState
 import com.smartstudent.ai.ui.common.asListUiState
@@ -46,7 +47,7 @@ class TaskListViewModel(repository: TaskRepository) : ViewModel() {
 
     val uiState: StateFlow<TaskListUiState> = combine(filter, loadedTasks) { selected, loaded ->
         val visible = when (loaded) {
-            is UiState.Success -> loaded.data.filter(selected::matches).sortedBy { it.dueAt }.toListUiState()
+            is UiState.Success -> loaded.data.filter(selected::matches).sortedWith(TaskDeadlineOrder).toListUiState()
             else -> loaded
         }
         TaskListUiState(filter = selected, tasks = visible)

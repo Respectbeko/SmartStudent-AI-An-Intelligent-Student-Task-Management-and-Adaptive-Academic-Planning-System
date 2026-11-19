@@ -85,7 +85,7 @@ fun TaskDetailScreen(
                 Text(task.description, style = MaterialTheme.typography.bodyLarge)
                 HorizontalDivider()
                 DetailRow(stringResource(R.string.task_detail_course), task.course)
-                DetailRow(stringResource(R.string.task_detail_due), formatDueDate(task.dueAt))
+                DetailRow(stringResource(R.string.task_detail_due), task.dueAt?.let { formatDueDate(it, task.dueDateOnly) } ?: stringResource(R.string.task_no_deadline))
                 DetailRow(stringResource(R.string.task_detail_priority), task.priority.label())
                 DetailRow(stringResource(R.string.task_detail_status), task.status.label())
             }

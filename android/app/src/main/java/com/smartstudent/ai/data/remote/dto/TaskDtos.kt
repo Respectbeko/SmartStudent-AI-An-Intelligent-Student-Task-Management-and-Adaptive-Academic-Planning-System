@@ -5,6 +5,9 @@ import kotlinx.serialization.Serializable
 
 // Wire format agreed with the backend: see docs/api-contract.md (repo root).
 // All timestamps are ISO-8601 strings with a UTC offset, e.g. "2026-11-20T23:59:00Z".
+//
+// Deadlines (contract v0.3 proposal): `due_at` is null when a task has no deadline. When the student
+// gave only a date, `due_date_only` is true and `due_at` is 23:59 of that day in the student's time zone.
 
 @Serializable
 enum class TaskPriorityDto {
@@ -30,20 +33,24 @@ data class TaskDto(
     val title: String,
     val description: String? = null,
     val course: String? = null,
-    @SerialName("due_at") val dueAt: String,
+    /** v0.3: null when the task has no deadline. */
+    @SerialName("due_at") val dueAt: String? = null,
+    /** v0.3: true when only the date matters (see the file comment). */
+    @SerialName("due_date_only") val dueDateOnly: Boolean = false,
     val priority: TaskPriorityDto = TaskPriorityDto.MEDIUM,
     val status: TaskStatusDto = TaskStatusDto.TODO,
     @SerialName("created_at") val createdAt: String,
     @SerialName("updated_at") val updatedAt: String,
 )
 
-/** Body of `POST /tasks`. */
+/** Body of `POST /tasks`. Only [title] is required (v0.3: the deadline is optional). */
 @Serializable
 data class TaskCreateRequest(
     val title: String,
     val description: String? = null,
     val course: String? = null,
-    @SerialName("due_at") val dueAt: String,
+    @SerialName("due_at") val dueAt: String? = null,
+    @SerialName("due_date_only") val dueDateOnly: Boolean = false,
     val priority: TaskPriorityDto = TaskPriorityDto.MEDIUM,
 )
 
@@ -54,6 +61,7 @@ data class TaskUpdateRequest(
     val description: String? = null,
     val course: String? = null,
     @SerialName("due_at") val dueAt: String? = null,
+    @SerialName("due_date_only") val dueDateOnly: Boolean? = null,
     val priority: TaskPriorityDto? = null,
     val status: TaskStatusDto? = null,
 )

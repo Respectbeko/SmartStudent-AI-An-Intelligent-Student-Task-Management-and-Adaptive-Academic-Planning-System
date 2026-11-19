@@ -4,6 +4,7 @@ import com.smartstudent.ai.data.repository.FakeTaskRepository
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.data.repository.sampleTasks
 import com.smartstudent.ai.domain.model.Task
+import com.smartstudent.ai.domain.model.TaskDeadlineOrder
 import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.testing.MainDispatcherRule
 import com.smartstudent.ai.ui.common.UiState
@@ -33,7 +34,7 @@ class TaskListViewModelTest {
 
         val tasks = (viewModel.uiState.value.tasks as UiState.Success).data
         assertEquals(6, tasks.size)
-        assertEquals(tasks.sortedBy { it.dueAt }, tasks)
+        assertEquals(tasks.sortedWith(TaskDeadlineOrder), tasks)
     }
 
     @Test

@@ -8,6 +8,7 @@ import okhttp3.Response
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
 object NetworkModule {
@@ -28,14 +29,17 @@ object NetworkModule {
     /**
      * Builds the Retrofit instance for the SmartStudent backend. [baseUrl] must end with `/`
      * (e.g. BuildConfig.API_BASE_URL). [tokenProvider] returns the signed-in user's access token, or null.
+     * [zoneProvider] returns the phone's current time zone (read per request, so travel is picked up).
      */
     fun createRetrofit(
         baseUrl: String,
         tokenProvider: () -> String?,
         enableLogging: Boolean,
+        zoneProvider: () -> ZoneId = ZoneId::systemDefault,
     ): Retrofit {
         val client = OkHttpClient.Builder()
             .addInterceptor(AuthInterceptor(tokenProvider))
+            .addInterceptor(TimeZoneInterceptor(zoneProvider))
             .apply {
                 if (enableLogging) {
                     addInterceptor(
@@ -69,5 +73,18 @@ class AuthInterceptor(private val tokenProvider: () -> String?) : Interceptor {
             chain.request().newBuilder().header("Authorization", "Bearer $token").build()
         }
         return chain.proceed(request)
+    }
+}
+
+/**
+ * Contract v0.3 proposal: sends `X-Timezone: <IANA id>` (e.g. "Europe/Istanbul") on every request, so the
+ * backend and AI can resolve relative dates ("due Friday") and date-only deadlines in the student's zone.
+ */
+class TimeZoneInterceptor(private val zoneProvider: () -> ZoneId) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response =
+        chain.proceed(chain.request().newBuilder().header(HEADER, zoneProvider().id).build())
+
+    companion object {
+        const val HEADER = "X-Timezone"
     }
 }

@@ -14,6 +14,7 @@ import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import retrofit2.create
+import java.time.ZoneId
 
 /** Verifies the HTTP method, path, query, headers and body that TaskApi actually sends. */
 class TaskApiTest {
@@ -32,6 +33,7 @@ class TaskApiTest {
             baseUrl = server.url("/api/v1/").toString(),
             tokenProvider = { token },
             enableLogging = false,
+            zoneProvider = { ZoneId.of("Europe/Istanbul") },
         ).create()
     }
 
@@ -52,6 +54,7 @@ class TaskApiTest {
         assertEquals("GET", request.method)
         assertEquals("/api/v1/tasks?status=in_progress", request.target)
         assertEquals("Bearer test-token", request.headers["Authorization"])
+        assertEquals("Europe/Istanbul", request.headers["X-Timezone"])
         assertEquals("Essay", tasks.single().title)
     }
 
@@ -75,7 +78,7 @@ class TaskApiTest {
         assertEquals("POST", request.method)
         assertEquals("/api/v1/tasks", request.target)
         assertEquals(
-            """{"title":"Essay","due_at":"2026-11-20T10:00:00Z","priority":"medium"}""",
+            """{"title":"Essay","due_at":"2026-11-20T10:00:00Z","due_date_only":false,"priority":"medium"}""",
             request.body?.utf8(),
         )
     }

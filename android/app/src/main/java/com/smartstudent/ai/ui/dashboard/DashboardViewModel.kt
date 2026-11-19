@@ -57,11 +57,13 @@ class DashboardViewModel(
 
 internal fun summarize(tasks: List<Task>, now: LocalDateTime, upcomingLimit: Int = 3): DashboardSummary {
     val open = tasks.filter { it.status != TaskStatus.DONE }
-    val (overdue, notYetDue) = open.partition { it.dueAt.isBefore(now) }
+    // Tasks without a deadline are never overdue, due today or upcoming. Date-only tasks are due at 23:59.
+    val withDeadline = open.mapNotNull { task -> task.dueAt?.let { task to it } }
+    val (overdue, notYetDue) = withDeadline.partition { (_, dueAt) -> dueAt.isBefore(now) }
     return DashboardSummary(
-        dueToday = notYetDue.count { it.dueAt.toLocalDate() == now.toLocalDate() },
+        dueToday = notYetDue.count { (_, dueAt) -> dueAt.toLocalDate() == now.toLocalDate() },
         overdue = overdue.size,
         completed = tasks.size - open.size,
-        upcoming = notYetDue.sortedBy { it.dueAt }.take(upcomingLimit),
+        upcoming = notYetDue.sortedBy { (_, dueAt) -> dueAt }.map { (task, _) -> task }.take(upcomingLimit),
     )
 }

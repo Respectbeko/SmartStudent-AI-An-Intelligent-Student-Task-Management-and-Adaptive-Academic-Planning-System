@@ -26,6 +26,8 @@ data class ChatMessageDto(
 data class ChatSendRequest(
     val message: String,
     @SerialName("conversation_id") val conversationId: String? = null,
+    /** v0.3: restrict document context to these documents; null means all of the student's ready documents. */
+    @SerialName("document_ids") val documentIds: List<String>? = null,
 )
 
 @Serializable

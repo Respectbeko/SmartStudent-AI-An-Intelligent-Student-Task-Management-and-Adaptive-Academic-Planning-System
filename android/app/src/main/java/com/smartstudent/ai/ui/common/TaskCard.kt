@@ -29,8 +29,15 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 private val dueFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d · HH:mm")
+private val dueDateOnlyFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")
 
-fun formatDueDate(dueAt: LocalDateTime): String = dueAt.format(dueFormatter)
+fun formatDueDate(dueAt: LocalDateTime, dateOnly: Boolean = false): String =
+    dueAt.format(if (dateOnly) dueDateOnlyFormatter else dueFormatter)
+
+/** "Due Fri, Nov 20 · 23:59", "Due Fri, Nov 20", or "No deadline". */
+@Composable
+fun Task.dueLabel(): String = dueAt?.let { stringResource(R.string.task_due, formatDueDate(it, dueDateOnly)) }
+    ?: stringResource(R.string.task_no_deadline)
 
 @Composable
 fun TaskCard(task: Task, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -57,7 +64,7 @@ fun TaskCard(task: Task, onClick: () -> Unit, modifier: Modifier = Modifier) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = stringResource(R.string.task_due, formatDueDate(task.dueAt)),
+                text = task.dueLabel(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

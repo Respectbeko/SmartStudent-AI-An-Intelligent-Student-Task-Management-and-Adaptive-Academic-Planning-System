@@ -21,6 +21,17 @@ object DocumentMimeTypes {
     val all: List<String> = listOf(PDF, DOCX, XLSX, PNG, JPEG)
 }
 
+/**
+ * v0.3 upload limits (initial values, still to be tested). The app checks [MAX_FILE_BYTES] before
+ * uploading; the backend returns 413 above it. Page and resolution limits are checked during
+ * processing and end in a FAILED document with an error message.
+ */
+object DocumentLimits {
+    const val MAX_FILE_BYTES: Long = 10L * 1024 * 1024
+    const val MAX_PAGES: Int = 100
+    const val MAX_IMAGE_MEGAPIXELS: Int = 20
+}
+
 @Serializable
 data class DocumentDto(
     val id: String,

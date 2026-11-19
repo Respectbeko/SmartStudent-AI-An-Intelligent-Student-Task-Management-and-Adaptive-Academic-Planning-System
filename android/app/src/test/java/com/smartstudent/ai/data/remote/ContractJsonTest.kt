@@ -3,11 +3,17 @@ package com.smartstudent.ai.data.remote
 import com.smartstudent.ai.data.remote.dto.AnswerDto
 import com.smartstudent.ai.data.remote.dto.AnswerStatusDto
 import com.smartstudent.ai.data.remote.dto.ChatMessageDto
+import com.smartstudent.ai.data.remote.dto.ChatSendRequest
 import com.smartstudent.ai.data.remote.dto.ConfirmProposalsRequest
 import com.smartstudent.ai.data.remote.dto.ConfirmedProposalDto
 import com.smartstudent.ai.data.remote.dto.DocumentDto
 import com.smartstudent.ai.data.remote.dto.DocumentMimeTypes
+import com.smartstudent.ai.data.remote.dto.JobDto
+import com.smartstudent.ai.data.remote.dto.JobStatusDto
+import com.smartstudent.ai.data.remote.dto.JobTypes
+import com.smartstudent.ai.data.remote.dto.ProposedTaskDto
 import com.smartstudent.ai.data.remote.dto.StudyPlanDto
+import com.smartstudent.ai.data.remote.dto.TaskCreateRequest
 import com.smartstudent.ai.data.remote.dto.TaskDto
 import com.smartstudent.ai.data.remote.dto.TaskExtractRequest
 import com.smartstudent.ai.data.remote.dto.TaskPriorityDto
@@ -15,8 +21,10 @@ import com.smartstudent.ai.data.remote.dto.TaskStatusDto
 import com.smartstudent.ai.data.remote.dto.TaskUpdateRequest
 import com.smartstudent.ai.data.remote.dto.parseApiErrorMessage
 import com.smartstudent.ai.data.repository.sampleTasks
+import com.smartstudent.ai.domain.model.TaskDeadlineOrder
 import com.smartstudent.ai.domain.model.TaskStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,6 +89,41 @@ class ContractJsonTest {
     }
 
     @Test
+    fun `v0_3 task without a deadline decodes and sorts last`() {
+        val body = """{"id":"9","title":"Find a thesis topic","due_at":null,
+            "created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:00:00Z"}"""
+
+        val task = json.decodeFromString<TaskDto>(body).toDomain(istanbul)
+
+        assertNull(task.dueAt)
+        assertFalse(task.dueDateOnly)
+        val ordered = (sampleTasks(LocalDate.of(2026, 11, 20)) + task).sortedWith(TaskDeadlineOrder)
+        assertEquals("9", ordered.last().id)
+    }
+
+    @Test
+    fun `v0_3 date-only deadline round-trips`() {
+        val body = """{"id":"10","title":"Essay","due_at":"2026-12-01T20:59:00Z","due_date_only":true,
+            "created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:00:00Z"}"""
+
+        val task = json.decodeFromString<TaskDto>(body).toDomain(istanbul)
+
+        assertEquals(LocalDateTime.of(2026, 12, 1, 23, 59), task.dueAt)
+        assertTrue(task.dueDateOnly)
+        val request = task.toCreateRequest(istanbul)
+        assertEquals("2026-12-01T23:59:00+03:00", request.dueAt)
+        assertTrue(request.dueDateOnly)
+    }
+
+    @Test
+    fun `create request without a deadline sends only title and defaults`() {
+        assertEquals(
+            """{"title":"Find a thesis topic","due_date_only":false,"priority":"medium"}""",
+            json.encodeToString(TaskCreateRequest(title = "Find a thesis topic")),
+        )
+    }
+
+    @Test
     fun `status wire values match the contract`() {
         assertEquals(listOf("todo", "in_progress", "done"), TaskStatusDto.entries.map { it.wireValue })
     }
@@ -124,6 +167,43 @@ class ContractJsonTest {
     }
 
     @Test
+    fun `v0_3 proposal carries date-only flag and expiry`() {
+        val proposal = json.decodeFromString<ProposedTaskDto>(
+            """{"id":"pt2","title":"Essay","due_at":"2026-12-01T20:59:00Z","due_date_only":true,
+               "expires_at":"2026-11-21T10:00:00Z"}""",
+        )
+
+        assertTrue(proposal.dueDateOnly)
+        assertEquals("2026-11-21T10:00:00Z", proposal.expiresAt)
+    }
+
+    @Test
+    fun `v0_3 chat request sends document_ids only when restricted`() {
+        assertEquals("""{"message":"Hi"}""", json.encodeToString(ChatSendRequest(message = "Hi")))
+        assertEquals(
+            """{"message":"Hi","conversation_id":"c1","document_ids":["d1","d2"]}""",
+            json.encodeToString(ChatSendRequest(message = "Hi", conversationId = "c1", documentIds = listOf("d1", "d2"))),
+        )
+    }
+
+    @Test
+    fun `v0_3 job decodes while running and after success`() {
+        val running = json.decodeFromString<JobDto>(
+            """{"id":"j1","type":"study_plan_generation","status":"running","result_id":null,
+               "error_message":null,"created_at":"2026-11-20T10:00:00Z","updated_at":"2026-11-20T10:00:05Z"}""",
+        )
+        assertEquals(JobStatusDto.RUNNING, running.status)
+        assertEquals(JobTypes.STUDY_PLAN_GENERATION, running.type)
+        assertNull(running.resultId)
+
+        val done = json.decodeFromString<JobDto>(
+            """{"id":"j1","type":"study_plan_generation","status":"succeeded","result_id":"p1",
+               "created_at":"2026-11-20T10:00:00Z","updated_at":"2026-11-20T10:00:40Z"}""",
+        )
+        assertEquals("p1", done.resultId)
+    }
+
+    @Test
     fun `confirm proposals body omits nulls and always sends priority`() {
         val encoded = json.encodeToString(
             ConfirmProposalsRequest(
@@ -132,7 +212,7 @@ class ContractJsonTest {
         )
 
         assertEquals(
-            """{"tasks":[{"proposal_id":"pt1","title":"Lab report","due_at":"2026-11-20T14:00:00Z","priority":"medium"}]}""",
+            """{"tasks":[{"proposal_id":"pt1","title":"Lab report","due_at":"2026-11-20T14:00:00Z","due_date_only":false,"priority":"medium"}]}""",
             encoded,
         )
     }

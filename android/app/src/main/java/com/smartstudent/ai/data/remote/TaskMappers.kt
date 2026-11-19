@@ -25,9 +25,10 @@ fun TaskDto.toDomain(zone: ZoneId = ZoneId.systemDefault()): Task = Task(
     title = title,
     course = course.orEmpty(),
     description = description.orEmpty(),
-    dueAt = parseInstantToLocal(dueAt, zone),
+    dueAt = dueAt?.let { parseInstantToLocal(it, zone) },
     priority = priority.toDomain(),
     status = status.toDomain(),
+    dueDateOnly = dueAt != null && dueDateOnly,
 )
 
 fun TaskPriorityDto.toDomain(): TaskPriority = when (this) {
@@ -58,6 +59,7 @@ fun Task.toCreateRequest(zone: ZoneId = ZoneId.systemDefault()): TaskCreateReque
     title = title,
     description = description.ifBlank { null },
     course = course.ifBlank { null },
-    dueAt = formatLocalAsInstant(dueAt, zone),
+    dueAt = dueAt?.let { formatLocalAsInstant(it, zone) },
+    dueDateOnly = dueAt != null && dueDateOnly,
     priority = priority.toDto(),
 )
