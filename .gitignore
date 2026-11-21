@@ -1,3 +1,4 @@
+
 # ---- IDEs ----
 .idea/
 *.iml
@@ -21,9 +22,23 @@ captures/
 *.jks
 google-services.json
 
+# ---- Python virtual environments ----
+.venv/
+venv/
+
 # ---- Secrets ----
 .env
 .env.*
+
+# Keep example environment files
+!.env.example
+
+# ---- Python cache ----
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
 
 # ---- OS ----
 .DS_Store
