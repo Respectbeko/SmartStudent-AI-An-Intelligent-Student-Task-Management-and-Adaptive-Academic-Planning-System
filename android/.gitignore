@@ -1,0 +1,14 @@
+# Standard Android Studio project ignores (the repo-root .gitignore covers the same and more).
+local.properties
+.idea/
+*.iml
+.gradle/
+.kotlin/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks

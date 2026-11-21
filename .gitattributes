@@ -1,0 +1,4 @@
+# Keep Gradle wrapper scripts runnable on every OS regardless of core.autocrlf.
+android/gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
