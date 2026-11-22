@@ -27,4 +27,11 @@ class UserMessageTest {
         assertEquals(UserMessage.ServiceUnavailable, AppException.ServiceUnavailable("").toUserMessage())
         assertEquals(UserMessage.ServiceUnavailable, AppException.ServiceUnavailable("  ").toUserMessage())
     }
+
+    @Test
+    fun `auth errors map to their messages`() {
+        assertEquals(UserMessage.SessionExpired, AppException.Unauthorized("Token expired").toUserMessage())
+        assertEquals(UserMessage.Text("Already exists"), AppException.Conflict("Already exists").toUserMessage())
+        assertEquals(UserMessage.Generic, AppException.Conflict(" ").toUserMessage())
+    }
 }

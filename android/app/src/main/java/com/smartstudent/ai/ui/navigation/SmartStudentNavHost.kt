@@ -59,7 +59,7 @@ fun NavHostController.navigateToTopLevel(destination: TopLevelDestination) {
  * Navigates to [route] only while [entry] is still the current screen. A fast double tap would
  * otherwise open the same screen twice, and Back would then seem to do nothing.
  */
-private fun NavHostController.navigateFrom(entry: NavBackStackEntry, route: Route) {
+internal fun NavHostController.navigateFrom(entry: NavBackStackEntry, route: Route) {
     if (currentBackStackEntry?.id == entry.id) navigate(route)
 }
 
@@ -67,6 +67,6 @@ private fun NavHostController.navigateFrom(entry: NavBackStackEntry, route: Rout
  * Pops [entry] only while it's still the current screen. A double tap on Back/Close, or a close
  * racing a finished save, would otherwise pop the screen underneath as well.
  */
-private fun NavHostController.popIfCurrent(entry: NavBackStackEntry) {
+internal fun NavHostController.popIfCurrent(entry: NavBackStackEntry) {
     if (currentBackStackEntry?.id == entry.id) popBackStack()
 }

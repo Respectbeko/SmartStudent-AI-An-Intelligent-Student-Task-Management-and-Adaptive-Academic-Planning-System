@@ -17,6 +17,9 @@ sealed interface UserMessage {
     data object ServiceUnavailable : UserMessage
     data object NotFound : UserMessage
     data object ProposalsExpired : UserMessage
+    data object InvalidCredentials : UserMessage
+    data object EmailTaken : UserMessage
+    data object SessionExpired : UserMessage
 }
 
 fun Throwable.toUserMessage(): UserMessage = when (this) {
@@ -24,6 +27,9 @@ fun Throwable.toUserMessage(): UserMessage = when (this) {
     is AppException.ServiceUnavailable -> userMessage?.takeIf { it.isNotBlank() }?.let(UserMessage::Text) ?: UserMessage.ServiceUnavailable
     is AppException.NotFound -> UserMessage.NotFound
     is AppException.Expired -> UserMessage.ProposalsExpired
+    // The app signs out on its own; this explains why if the screen is still showing.
+    is AppException.Unauthorized -> UserMessage.SessionExpired
+    is AppException.Conflict -> userMessage?.takeIf { it.isNotBlank() }?.let(UserMessage::Text) ?: UserMessage.Generic
     is AppException.Server -> userMessage?.takeIf { it.isNotBlank() }?.let(UserMessage::Text) ?: UserMessage.Generic
     else -> UserMessage.Generic
 }
@@ -36,4 +42,7 @@ fun UserMessage.asString(): String = when (this) {
     UserMessage.ServiceUnavailable -> stringResource(R.string.error_service_unavailable)
     UserMessage.NotFound -> stringResource(R.string.error_not_found)
     UserMessage.ProposalsExpired -> stringResource(R.string.error_proposals_expired)
+    UserMessage.InvalidCredentials -> stringResource(R.string.error_invalid_credentials)
+    UserMessage.EmailTaken -> stringResource(R.string.error_email_taken)
+    UserMessage.SessionExpired -> stringResource(R.string.error_session_expired)
 }

@@ -1,20 +1,57 @@
 package com.smartstudent.ai.di
 
+import android.content.Context
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.smartstudent.ai.BuildConfig
 import com.smartstudent.ai.SmartStudentApplication
+import com.smartstudent.ai.data.remote.NetworkModule
+import com.smartstudent.ai.data.remote.api.AuthApi
+import com.smartstudent.ai.data.repository.AuthRepository
 import com.smartstudent.ai.data.repository.ChatRepository
+import com.smartstudent.ai.data.repository.FakeAuthRepository
 import com.smartstudent.ai.data.repository.FakeTaskRepository
+import com.smartstudent.ai.data.repository.NetworkAuthRepository
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.data.repository.UnavailableChatRepository
+import com.smartstudent.ai.data.session.DataStoreSessionStore
+import com.smartstudent.ai.data.session.SessionStore
+import com.smartstudent.ai.data.session.currentToken
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import retrofit2.Retrofit
+import retrofit2.create
 
 /** Manual dependency container, created once per process in [SmartStudentApplication]. */
 interface AppContainer {
+    val sessionStore: SessionStore
+    val authRepository: AuthRepository
     val taskRepository: TaskRepository
     val chatRepository: ChatRepository
 }
 
-class DefaultAppContainer : AppContainer {
+class DefaultAppContainer(context: Context) : AppContainer {
+    /** Lives as long as the process; for work that must outlast a screen (storing the session). */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override val sessionStore: SessionStore = DataStoreSessionStore.create(context.applicationContext, appScope)
+
+    private val retrofit: Retrofit by lazy {
+        NetworkModule.createRetrofit(
+            baseUrl = BuildConfig.API_BASE_URL,
+            tokenProvider = { sessionStore.currentToken },
+            enableLogging = BuildConfig.DEBUG,
+            // The token was rejected: sign out, which brings the student back to the sign-in screen.
+            onUnauthorized = { token -> appScope.launch { sessionStore.clear(onlyToken = token) } },
+        )
+    }
+
+    override val authRepository: AuthRepository by lazy {
+        if (BuildConfig.USE_BACKEND) NetworkAuthRepository(retrofit.create<AuthApi>(), sessionStore) else FakeAuthRepository(sessionStore)
+    }
+
     // Sample data until the backend task endpoints exist; swap in a Retrofit-backed repository then.
     override val taskRepository: TaskRepository by lazy { FakeTaskRepository() }
 
