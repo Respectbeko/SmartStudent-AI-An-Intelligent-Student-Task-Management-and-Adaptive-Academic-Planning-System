@@ -2,6 +2,7 @@ package com.smartstudent.ai.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -10,24 +11,34 @@ import com.smartstudent.ai.ui.chat.ChatRoute
 import com.smartstudent.ai.ui.dashboard.DashboardRoute
 import com.smartstudent.ai.ui.tasks.TaskListRoute
 import com.smartstudent.ai.ui.tasks.detail.TaskDetailRoute
+import com.smartstudent.ai.ui.tasks.edit.TaskEditRoute
 
 @Composable
 fun SmartStudentNavHost(navController: NavHostController, modifier: Modifier = Modifier) {
     NavHost(navController = navController, startDestination = Route.Dashboard, modifier = modifier) {
-        composable<Route.Dashboard> {
+        composable<Route.Dashboard> { entry ->
             DashboardRoute(
-                onTaskClick = { navController.navigate(Route.TaskDetail(it)) },
+                onTaskClick = { navController.navigateFrom(entry, Route.TaskDetail(it)) },
                 onOpenAssistant = { navController.navigateToTopLevel(TopLevelDestination.CHAT) },
             )
         }
-        composable<Route.Tasks> {
-            TaskListRoute(onTaskClick = { navController.navigate(Route.TaskDetail(it)) })
+        composable<Route.Tasks> { entry ->
+            TaskListRoute(
+                onTaskClick = { navController.navigateFrom(entry, Route.TaskDetail(it)) },
+                onAddTask = { navController.navigateFrom(entry, Route.TaskEdit()) },
+            )
         }
         composable<Route.Chat> {
             ChatRoute()
         }
-        composable<Route.TaskDetail> {
-            TaskDetailRoute(onBack = { navController.popBackStack() })
+        composable<Route.TaskDetail> { entry ->
+            TaskDetailRoute(
+                onBack = { navController.popIfCurrent(entry) },
+                onEdit = { navController.navigateFrom(entry, Route.TaskEdit(it)) },
+            )
+        }
+        composable<Route.TaskEdit> { entry ->
+            TaskEditRoute(onDone = { navController.popIfCurrent(entry) })
         }
     }
 }
@@ -42,4 +53,20 @@ fun NavHostController.navigateToTopLevel(destination: TopLevelDestination) {
         launchSingleTop = true
         restoreState = true
     }
+}
+
+/**
+ * Navigates to [route] only while [entry] is still the current screen. A fast double tap would
+ * otherwise open the same screen twice, and Back would then seem to do nothing.
+ */
+private fun NavHostController.navigateFrom(entry: NavBackStackEntry, route: Route) {
+    if (currentBackStackEntry?.id == entry.id) navigate(route)
+}
+
+/**
+ * Pops [entry] only while it's still the current screen. A double tap on Back/Close, or a close
+ * racing a finished save, would otherwise pop the screen underneath as well.
+ */
+private fun NavHostController.popIfCurrent(entry: NavBackStackEntry) {
+    if (currentBackStackEntry?.id == entry.id) popBackStack()
 }

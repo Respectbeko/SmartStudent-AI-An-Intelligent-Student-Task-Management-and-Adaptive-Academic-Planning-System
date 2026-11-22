@@ -1,19 +1,26 @@
 package com.smartstudent.ai.data.repository
 
+import com.smartstudent.ai.data.AppException
+import com.smartstudent.ai.domain.model.ConfirmedProposal
 import com.smartstudent.ai.domain.model.Task
+import com.smartstudent.ai.domain.model.TaskDraft
 import com.smartstudent.ai.domain.model.TaskPriority
 import com.smartstudent.ai.domain.model.TaskStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import java.time.Clock
 import java.time.LocalDate
 
 /**
  * In-memory repository used until the backend task endpoints exist. [latencyMillis] simulates
- * network delay so the Loading state is visible; tests pass 0.
+ * network delay so Loading and Saving states are visible; tests pass 0. Changes are lost when
+ * the process ends.
  */
 class FakeTaskRepository(
     clock: Clock = Clock.systemDefaultZone(),
@@ -21,15 +28,77 @@ class FakeTaskRepository(
 ) : TaskRepository {
 
     private val tasks = MutableStateFlow(sampleTasks(LocalDate.now(clock)))
+    private var nextId = tasks.value.size + 1
 
     override fun observeTasks(): Flow<List<Task>> = flow {
-        if (latencyMillis > 0) delay(latencyMillis)
+        simulateLatency()
         emitAll(tasks)
     }
 
+    override fun observeTask(id: String): Flow<Task?> = flow {
+        simulateLatency()
+        emitAll(tasks.map { list -> list.firstOrNull { it.id == id } }.distinctUntilChanged())
+    }
+
     override suspend fun getTask(id: String): Task? {
-        if (latencyMillis > 0) delay(latencyMillis)
+        simulateLatency()
         return tasks.value.firstOrNull { it.id == id }
+    }
+
+    override suspend fun createTask(draft: TaskDraft): Task {
+        simulateLatency()
+        val task = newTask(draft)
+        tasks.update { it + task }
+        return task
+    }
+
+    override suspend fun confirmProposals(proposals: List<ConfirmedProposal>): List<Task> {
+        simulateLatency()
+        val created = proposals.map { newTask(it.draft) }
+        tasks.update { it + created }
+        return created
+    }
+
+    private fun newTask(draft: TaskDraft): Task = Task(
+        id = (nextId++).toString(),
+        title = draft.title.trim(),
+        course = draft.course.trim(),
+        description = draft.description.trim(),
+        dueAt = draft.dueAt,
+        dueDateOnly = draft.dueDateOnly,
+        priority = draft.priority,
+        status = TaskStatus.TODO,
+    )
+
+    override suspend fun updateTask(id: String, draft: TaskDraft): Task = modify(id) {
+        it.copy(
+            title = draft.title.trim(),
+            course = draft.course.trim(),
+            description = draft.description.trim(),
+            dueAt = draft.dueAt,
+            dueDateOnly = draft.dueDateOnly,
+            priority = draft.priority,
+        )
+    }
+
+    override suspend fun setStatus(id: String, status: TaskStatus): Task = modify(id) { it.copy(status = status) }
+
+    override suspend fun deleteTask(id: String) {
+        simulateLatency()
+        if (tasks.value.none { it.id == id }) throw AppException.NotFound()
+        tasks.update { list -> list.filterNot { it.id == id } }
+    }
+
+    private suspend fun modify(id: String, change: (Task) -> Task): Task {
+        simulateLatency()
+        val current = tasks.value.firstOrNull { it.id == id } ?: throw AppException.NotFound()
+        val updated = change(current)
+        tasks.update { list -> list.map { if (it.id == id) updated else it } }
+        return updated
+    }
+
+    private suspend fun simulateLatency() {
+        if (latencyMillis > 0) delay(latencyMillis)
     }
 }
 

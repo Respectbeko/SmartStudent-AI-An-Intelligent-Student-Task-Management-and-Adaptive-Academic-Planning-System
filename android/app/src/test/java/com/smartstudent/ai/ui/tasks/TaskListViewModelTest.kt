@@ -1,15 +1,13 @@
 package com.smartstudent.ai.ui.tasks
 
 import com.smartstudent.ai.data.repository.FakeTaskRepository
-import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.data.repository.sampleTasks
-import com.smartstudent.ai.domain.model.Task
 import com.smartstudent.ai.domain.model.TaskDeadlineOrder
 import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.testing.MainDispatcherRule
+import com.smartstudent.ai.testing.StubTaskRepository
 import com.smartstudent.ai.ui.common.UiState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -52,7 +50,7 @@ class TaskListViewModelTest {
 
     @Test
     fun `no tasks gives Empty state`() = runTest {
-        val viewModel = TaskListViewModel(StubRepository { flowOf(emptyList()) })
+        val viewModel = TaskListViewModel(StubTaskRepository(observeAll = { flowOf(emptyList()) }))
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect {} }
 
         assertEquals(UiState.Empty, viewModel.uiState.value.tasks)
@@ -61,12 +59,14 @@ class TaskListViewModelTest {
     @Test
     fun `repository failure gives Error, retry recovers`() = runTest {
         var fail = true
-        val repository = StubRepository {
-            flow {
-                if (fail) error("network down")
-                emit(listOf(sampleTask()))
-            }
-        }
+        val repository = StubTaskRepository(
+            observeAll = {
+                flow {
+                    if (fail) error("network down")
+                    emit(listOf(sampleTask()))
+                }
+            },
+        )
         val viewModel = TaskListViewModel(repository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect {} }
 
@@ -76,11 +76,6 @@ class TaskListViewModelTest {
         viewModel.retry()
 
         assertTrue(viewModel.uiState.value.tasks is UiState.Success)
-    }
-
-    private class StubRepository(private val source: () -> Flow<List<Task>>) : TaskRepository {
-        override fun observeTasks(): Flow<List<Task>> = source()
-        override suspend fun getTask(id: String): Task? = null
     }
 
     private fun sampleTask() = sampleTasks(LocalDate.of(2026, 1, 15)).first()

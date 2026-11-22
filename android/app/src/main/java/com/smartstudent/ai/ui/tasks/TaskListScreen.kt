@@ -9,14 +9,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,6 +37,7 @@ import java.time.LocalDate
 @Composable
 fun TaskListRoute(
     onTaskClick: (String) -> Unit,
+    onAddTask: () -> Unit,
     viewModel: TaskListViewModel = viewModel(factory = TaskListViewModel.Factory),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -40,6 +46,7 @@ fun TaskListRoute(
         onFilterSelected = viewModel::onFilterSelected,
         onRetry = viewModel::retry,
         onTaskClick = onTaskClick,
+        onAddTask = onAddTask,
     )
 }
 
@@ -50,11 +57,22 @@ fun TaskListScreen(
     onFilterSelected: (TaskFilter) -> Unit,
     onRetry: () -> Unit,
     onTaskClick: (String) -> Unit,
+    onAddTask: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(
         modifier = modifier,
         topBar = { TopAppBar(title = { Text(stringResource(R.string.tasks_title)) }) },
+        floatingActionButton = {
+            val addLabel = stringResource(R.string.tasks_add)
+            ExtendedFloatingActionButton(
+                onClick = onAddTask,
+                // The FAB keeps its text out of the semantics tree, so name it explicitly for TalkBack.
+                modifier = Modifier.semantics { contentDescription = addLabel },
+                icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
+                text = { Text(addLabel) },
+            )
+        },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             TaskFilterRow(
@@ -68,7 +86,8 @@ fun TaskListScreen(
                 onRetry = onRetry,
             ) { tasks ->
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    // Extra bottom space so the last card isn't hidden behind the FAB.
+                    contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(tasks, key = { it.id }) { task ->
@@ -116,6 +135,7 @@ private fun TaskListScreenPreview() {
             onFilterSelected = {},
             onRetry = {},
             onTaskClick = {},
+            onAddTask = {},
         )
     }
 }
