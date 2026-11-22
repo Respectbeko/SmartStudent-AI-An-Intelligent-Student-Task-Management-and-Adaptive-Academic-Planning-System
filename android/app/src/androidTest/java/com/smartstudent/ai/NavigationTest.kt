@@ -14,16 +14,21 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.smartstudent.ai.testing.SessionRule
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class NavigationTest {
 
-    @get:Rule
     val rule = createAndroidComposeRule<MainActivity>()
+
+    // The main screens need a signed-in student; the rule stores one before the activity starts.
+    @get:Rule
+    val rules: RuleChain = RuleChain.outerRule(SessionRule.signedIn()).around(rule)
 
     private fun string(id: Int) = rule.activity.getString(id)
 
@@ -75,10 +80,16 @@ class NavigationTest {
         rule.onNodeWithContentDescription(string(R.string.tasks_add)).performClick()
         rule.onNodeWithText(string(R.string.task_field_title)).performTextInput("Saved despite Back")
 
+        // Stop the test clock so Back follows the tap one frame later. With the clock running, waiting for
+        // the progress animation could take longer than the fake's 600 ms save on a slow emulator.
+        rule.mainClock.autoAdvance = false
         rule.onNodeWithText(string(R.string.action_save)).performClick()
-        // The fake repository takes 600 ms, so this Back arrives while the save is running.
+        rule.mainClock.advanceTimeByFrame() // recompose with isSaving = true
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.mainClock.advanceTimeByFrame()
         rule.onNodeWithText(string(R.string.action_save)).assertIsDisplayed() // still on the form
+        rule.onNodeWithText(string(R.string.task_edit_discard_title)).assertDoesNotExist()
+        rule.mainClock.autoAdvance = true
 
         rule.waitUntilAtLeastOneExists(hasText(string(R.string.tasks_title)), timeoutMillis = 5_000)
         rule.onNode(hasScrollAction()).performScrollToNode(hasText("Saved despite Back"))

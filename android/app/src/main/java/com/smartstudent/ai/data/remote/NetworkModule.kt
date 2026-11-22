@@ -30,15 +30,19 @@ object NetworkModule {
      * Builds the Retrofit instance for the SmartStudent backend. [baseUrl] must end with `/`
      * (e.g. BuildConfig.API_BASE_URL). [tokenProvider] returns the signed-in user's access token, or null.
      * [zoneProvider] returns the phone's current time zone (read per request, so travel is picked up).
+     * [onUnauthorized] gets the token of an authenticated request that came back `401`.
      */
     fun createRetrofit(
         baseUrl: String,
         tokenProvider: () -> String?,
         enableLogging: Boolean,
         zoneProvider: () -> ZoneId = ZoneId::systemDefault,
+        onUnauthorized: (token: String) -> Unit = {},
     ): Retrofit {
         val client = OkHttpClient.Builder()
             .addInterceptor(AuthInterceptor(tokenProvider))
+            // After AuthInterceptor, so it sees the token that was actually sent.
+            .addInterceptor(UnauthorizedInterceptor(onUnauthorized))
             .addInterceptor(TimeZoneInterceptor(zoneProvider))
             .apply {
                 if (enableLogging) {
@@ -63,18 +67,39 @@ object NetworkModule {
     }
 }
 
-/** Adds `Authorization: Bearer <token>` when the user is signed in. */
+/**
+ * Adds `Authorization: Bearer <token>` when the user is signed in. A request that already sets the
+ * header (`users/me` during sign-in) keeps its own.
+ */
 class AuthInterceptor(private val tokenProvider: () -> String?) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val token = tokenProvider()
-        val request = if (token.isNullOrBlank()) {
+        val request = if (token.isNullOrBlank() || chain.request().header(AUTHORIZATION) != null) {
             chain.request()
         } else {
-            chain.request().newBuilder().header("Authorization", "Bearer $token").build()
+            chain.request().newBuilder().header(AUTHORIZATION, "$BEARER$token").build()
         }
         return chain.proceed(request)
     }
 }
+
+/**
+ * Reports `401` responses to authenticated requests: the token is invalid or expired, so the app signs
+ * the student out. A `401` without a token (wrong password on sign-in) is left to the caller.
+ */
+class UnauthorizedInterceptor(private val onUnauthorized: (token: String) -> Unit) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val response = chain.proceed(chain.request())
+        if (response.code == 401) {
+            val token = chain.request().header(AUTHORIZATION)?.removePrefix(BEARER)
+            if (!token.isNullOrBlank()) onUnauthorized(token)
+        }
+        return response
+    }
+}
+
+private const val AUTHORIZATION = "Authorization"
+private const val BEARER = "Bearer "
 
 /**
  * Contract v0.3 proposal: sends `X-Timezone: <IANA id>` (e.g. "Europe/Istanbul") on every request, so the

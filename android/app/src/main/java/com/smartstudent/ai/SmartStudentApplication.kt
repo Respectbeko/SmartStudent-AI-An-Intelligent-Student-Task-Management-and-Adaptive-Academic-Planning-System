@@ -5,5 +5,5 @@ import com.smartstudent.ai.di.AppContainer
 import com.smartstudent.ai.di.DefaultAppContainer
 
 class SmartStudentApplication : Application() {
-    val container: AppContainer by lazy { DefaultAppContainer() }
+    val container: AppContainer by lazy { DefaultAppContainer(this) }
 }

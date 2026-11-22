@@ -18,6 +18,10 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // false: sign-in and data use the in-app fakes. Set to true once Person J's backend runs at
+        // API_BASE_URL; sign-in then goes to the real auth endpoints (tasks and chat follow later).
+        buildConfigField("boolean", "USE_BACKEND", "false")
     }
 
     buildTypes {
@@ -55,6 +59,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.datastore.preferences)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

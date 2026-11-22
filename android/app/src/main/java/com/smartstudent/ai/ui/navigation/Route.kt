@@ -11,6 +11,8 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 sealed interface Route {
+    @Serializable data object SignIn : Route
+    @Serializable data object Register : Route
     @Serializable data object Dashboard : Route
     @Serializable data object Tasks : Route
     @Serializable data object Chat : Route
