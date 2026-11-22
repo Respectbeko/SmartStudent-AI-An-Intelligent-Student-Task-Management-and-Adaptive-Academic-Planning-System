@@ -15,6 +15,9 @@ sealed interface Route {
     @Serializable data object Tasks : Route
     @Serializable data object Chat : Route
     @Serializable data class TaskDetail(val taskId: String) : Route
+
+    /** Create a task when [taskId] is null, otherwise edit it. */
+    @Serializable data class TaskEdit(val taskId: String? = null) : Route
 }
 
 /** Destinations shown in the bottom navigation bar, in display order. */

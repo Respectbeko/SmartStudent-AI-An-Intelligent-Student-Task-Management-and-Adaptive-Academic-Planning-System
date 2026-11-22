@@ -8,8 +8,21 @@
     <string name="action_retry">Retry</string>
     <string name="action_back">Back</string>
     <string name="action_send">Send</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_ok">OK</string>
+    <string name="action_discard">Discard</string>
+    <string name="action_keep_editing">Keep editing</string>
+    <string name="action_done">Done</string>
     <string name="state_loading">Loading</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
+    <string name="error_network">Can\'t reach the server. Check your connection and try again.</string>
+    <string name="error_service_unavailable">The service isn\'t available right now. Please try again later.</string>
+    <string name="error_not_found">This item no longer exists.</string>
+    <string name="error_proposals_expired">These suggestions have expired. Ask the assistant again.</string>
 
     <string name="dashboard_greeting">Welcome back</string>
     <string name="dashboard_subtitle">Here is your academic overview</string>
@@ -34,6 +47,36 @@
     <string name="task_detail_priority">Priority</string>
     <string name="task_detail_status">Status</string>
     <string name="task_not_found">This task could not be found.</string>
+    <string name="task_no_course">None</string>
+    <string name="tasks_add">New task</string>
+
+    <string name="task_action_mark_done">Mark as done</string>
+    <string name="task_action_start">Start working on it</string>
+    <string name="task_action_reopen">Reopen task</string>
+    <string name="task_delete_title">Delete task?</string>
+    <string name="task_delete_message">“%1$s” will be deleted. This can\'t be undone.</string>
+
+    <string name="task_edit_title_new">New task</string>
+    <string name="task_edit_title_edit">Edit task</string>
+    <string name="task_edit_discard_title">Discard changes?</string>
+    <string name="task_edit_discard_message">Your changes to this task haven\'t been saved.</string>
+    <string name="task_field_title">Title</string>
+    <string name="task_field_course">Course (optional)</string>
+    <string name="task_field_course_hint">e.g. CS 302</string>
+    <string name="task_field_description">Description (optional)</string>
+    <string name="task_field_deadline">Deadline</string>
+    <string name="task_error_title_required">Enter a title</string>
+    <plurals name="task_error_too_long">
+        <item quantity="one">Use at most %1$d character</item>
+        <item quantity="other">Use at most %1$d characters</item>
+    </plurals>
+    <string name="task_deadline_add">Add deadline</string>
+    <string name="task_deadline_add_time">Add time</string>
+    <string name="task_deadline_remove_time">Remove time</string>
+    <string name="task_deadline_remove">Remove deadline</string>
+    <string name="task_deadline_pick_time">Due time</string>
+    <string name="task_deadline_date_only_hint">Due by the end of the day.</string>
+    <string name="task_deadline_time_hint">Due at this time, in your time zone.</string>
 
     <string name="priority_low">Low</string>
     <string name="priority_medium">Medium</string>
@@ -45,5 +88,32 @@
     <string name="chat_title">AI assistant</string>
     <string name="chat_empty">Ask about your tasks, deadlines or study plan.</string>
     <string name="chat_input_hint">Message the assistant</string>
-    <string name="chat_not_connected">The assistant isn\'t connected yet. Replies will work once the backend chat endpoint is available.</string>
+    <string name="chat_not_sent">Not sent</string>
+    <string name="chat_thinking">Thinking…</string>
+    <string name="chat_sources">Sources</string>
+    <string name="chat_citation_page">p. %1$d</string>
+    <string name="chat_citation_label">%1$s · %2$s</string>
+    <string name="chat_input_counter">%1$d / %2$d</string>
+    <plurals name="chat_proposals_review">
+        <item quantity="one">Review %1$d suggested task</item>
+        <item quantity="other">Review %1$d suggested tasks</item>
+    </plurals>
+    <plurals name="chat_proposals_added">
+        <item quantity="one">%1$d task added to your list</item>
+        <item quantity="other">%1$d tasks added to your list</item>
+    </plurals>
+    <string name="chat_proposals_expired">These suggestions have expired.</string>
+
+    <string name="proposals_title">Suggested tasks</string>
+    <string name="proposals_hint">Nothing is saved until you add them. Untick the ones you don\'t want, or edit them first.</string>
+    <string name="proposals_untitled">Untitled task</string>
+    <string name="proposals_no_deadline">No deadline found. Edit to add one.</string>
+    <string name="proposals_evidence">From the source: “%1$s”</string>
+    <string name="proposals_needs_fix">Edit this task before adding it.</string>
+    <string name="proposals_edit">Edit “%1$s”</string>
+    <string name="proposals_edit_title">Edit suggested task</string>
+    <plurals name="proposals_confirm">
+        <item quantity="one">Add %1$d task</item>
+        <item quantity="other">Add %1$d tasks</item>
+    </plurals>
 </resources>
