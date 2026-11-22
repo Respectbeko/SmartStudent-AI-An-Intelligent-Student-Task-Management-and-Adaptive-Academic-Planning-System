@@ -1,6 +1,6 @@
 # SmartStudent AI: API contract (Android ⇄ Backend)
 
-**Status:** Draft v0.3 (2026-11-20), proposed by the Android team (Person S) for the backend team (Person J) and the AI team (Person Z) to review. v0.3 records Person Z's answers to the v0.2 open questions. Items marked **(v0.3 proposal)** are new suggestions that still need a joint review by all three of us before the contract is final. See the [changelog](#changelog).
+**Status:** Draft v0.3.1 (2026-11-22), proposed by the Android team (Person S) for the backend team (Person J) and the AI team (Person Z) to review. v0.3 records Person Z's answers to the v0.2 open questions, and v0.3.1 records Person J's first answers. Items marked **(v0.3 proposal)** are new suggestions that still need a joint review by all three of us before the contract is final. See the [changelog](#changelog).
 **Source of truth on the Android side:** `android/app/src/main/java/com/smartstudent/ai/data/remote/` (`dto/` and `api/`). The tests in `android/app/src/test/.../data/remote/` lock this format, so please raise changes here rather than diverging silently.
 
 Sections marked **Sprint 2** are needed first. Sprint 3 and 4 sections are early proposals and can change.
@@ -9,10 +9,14 @@ Sections marked **Sprint 2** are needed first. Sprint 3 and 4 sections are early
 
 ```
 Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI service (Python, Ollama / agents / RAG, Person Z)
+                                     ▲                         │
+                                     └─ MCP (backend tools) ◀──┘
 ```
 
 - The app only talks to the backend, through the endpoints in this document. It never connects to Ollama, the AI service, MCP servers or the database directly, and it holds no AI keys or service URLs.
-- The backend owns authentication, persistence and every call to the AI service. The internal backend ⇄ AI interface is up to Person J and Person Z and lives outside this document; the app doesn't depend on it. Whatever it looks like, it has to carry what this contract exposes: the student's id and time zone (`X-Timezone`), task and document context, `document_ids` restrictions, proposed tasks (with `due_at: null` when there is no deadline), citations (`page`/`location`/`excerpt`) and student-readable errors.
+- The backend owns authentication, persistence and every call to the AI service. The internal backend ⇄ AI interface is up to Person J and Person Z and lives outside this document; the app doesn't depend on it.
+  - Since v0.3.1: the backend (Python, FastAPI + Pydantic) also runs an MCP server built with the MCP Python SDK. The AI service's MCP client uses it to call backend tools, so the AI agents never touch the database directly. This is server-side only; the app still never connects to MCP.
+  - What the interface carries is still open (open question 6). Whatever it looks like, it has to carry what this contract exposes: the student's id and time zone (`X-Timezone`), task and document context, `document_ids` restrictions, proposed tasks (with `due_at: null` when there is no deadline), citations (`page`/`location`/`excerpt`) and student-readable errors.
 - **The AI proposes, the student decides.** Anything the AI generates that changes the student's data (tasks, study plans) comes back as a *proposal*. Nothing is saved until the student confirms it through an explicit endpoint.
 
 ## Conventions
@@ -29,7 +33,7 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 | Lists | A list field with nothing in it is `[]`. The app also accepts it missing. |
 | Auth | `Authorization: Bearer <access_token>` on every endpoint except `health`, `auth/register` and `auth/login`. A missing or expired token returns `401`, and the app then sends the student back to sign in. No refresh tokens for the MVP. |
 | PATCH | Only fields present in the body change. v0.3 proposal: sending `null` for a nullable field (`description`, `course`, `due_at`) clears it, like JSON merge-patch (Pydantic's `model_dump(exclude_unset=True)` gives this). |
-| Errors | FastAPI defaults: `{"detail": "Human readable message"}` for `HTTPException`, and the standard `422` list `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` for validation. The app shows `detail` (or the joined `msg` values) to the user, so please write them for students, not developers. |
+| Errors | Confirmed by Person J (v0.3.1). FastAPI defaults: `{"detail": "Human readable message"}` for `HTTPException`, and the standard `422` list `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` for validation. The app shows `detail` (or the joined `msg` values) to the user, so please write them for students, not developers. |
 | Status codes | `200` OK, `201` created, `202` accepted (async processing), `204` no content, `400/422` invalid input, `401` unauthenticated, `404` not found or not owned by the caller, `409` conflict, `413/415` bad upload, `5xx` server error. If the AI service is down or times out, please return `503` with a student-readable `detail`. |
 | Secrets | The app holds no API keys. All LLM, agent, RAG and MCP access happens server-side. |
 | Timeouts | The app waits up to 90 s for a response. Chat replies and `tasks/extract` stay synchronous (target 5–10 s). Study-plan generation and document processing are asynchronous (`202`, see [Jobs](#jobs-v03-proposal)). Any other operation that can exceed 90 s should become a job too. |
@@ -282,6 +286,16 @@ Answered by Person Z on 2026-11-20. Person J hasn't answered yet; the auth and s
 | 7 | Proposed tasks | Stored by the backend, owned by one student, confirmable once, expire after 24 h. A chat reply can answer and propose tasks at once. |
 | 8 | Chat and documents | All ready documents by default, plus an optional `document_ids` on `chat/messages`. |
 
+## Answers from Person J (v0.3.1)
+
+Received on 2026-11-22. The other questions in GitHub issue #3 are still open; without answers by 2026-11-25 the app builds against the defaults listed there.
+
+| Topic | Answer |
+|---|---|
+| Backend stack | Python, FastAPI, Pydantic for validation. |
+| Error format (issue #3, question 6) | FastAPI defaults as described under [Conventions](#conventions): `422` validation errors and `{"detail": ...}` bodies. |
+| Backend ⇄ AI transport (part of open question 6) | An MCP server in the backend (MCP Python SDK) that the AI service's MCP client calls. The AI never accesses the database directly. |
+
 ## Open questions (v0.3), for the joint review
 
 1. **Deadlines (Person J, Person Z):** is `due_at` plus `due_date_only` (see [Deadlines](#deadlines-v03-proposal)) OK, or do you prefer a separate `due_date` field?
@@ -289,9 +303,14 @@ Answered by Person Z on 2026-11-20. Person J hasn't answered yet; the auth and s
 3. **Jobs (Person J, Person Z):** is the Job shape OK? How long are finished jobs kept? Should `tasks/extract` for a large document become a job too?
 4. **PATCH null clearing (Person J):** OK to treat explicit `null` as "clear this field" for `description`, `course` and `due_at`?
 5. **Token lifetime (Person J):** how long is an access token valid, and will `auth/login` return `expires_in`?
-6. **Backend ⇄ AI interface (Person J, Person Z):** request and response formats, student context, proposals, citations, document references and errors. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
+6. **Backend ⇄ AI interface (Person J, Person Z):** the transport is decided (MCP, see above). Still open: request and response formats, student context, proposals, citations, document references and errors. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
 
 ## Changelog
+
+**v0.3.1 (2026-11-22)**, after Person J's first answers:
+- Recorded Person J's answers: FastAPI + Pydantic, and the FastAPI default error format is confirmed.
+- Architecture: the backend runs an MCP server for the AI service. This is server-side only and doesn't change the app.
+- Open question 6 narrowed to the interface contents. No endpoint or field changes.
 
 **v0.3 (2026-11-20)**, after Person Z's answers to the v0.2 open questions:
 - Recorded the decisions on all 8 v0.2 open questions (see the table above). Subtasks postponed, no pagination, JSON login with `401` → sign in again, optional `expires_in` on the login response.
