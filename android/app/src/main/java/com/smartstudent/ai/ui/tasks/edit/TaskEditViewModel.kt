@@ -108,7 +108,7 @@ class TaskEditViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(form = UiState.Error()) }
+                _uiState.update { it.copy(form = UiState.Error(e.toUserMessage())) }
             }
         }
     }

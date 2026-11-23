@@ -54,7 +54,10 @@ data class TaskCreateRequest(
     val priority: TaskPriorityDto = TaskPriorityDto.MEDIUM,
 )
 
-/** Body of `PATCH /tasks/{id}`: only non-null fields are sent and changed. */
+/**
+ * Fields of a `PATCH /tasks/{id}` body: only non-null fields are sent and changed. To clear a field with
+ * an explicit `null`, wrap it with `patchBody(request, cleared)` (TaskMappers.kt).
+ */
 @Serializable
 data class TaskUpdateRequest(
     val title: String? = null,

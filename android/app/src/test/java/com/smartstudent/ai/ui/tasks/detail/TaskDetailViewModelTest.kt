@@ -67,10 +67,10 @@ class TaskDetailViewModelTest {
         var fail = true
         val viewModel = TaskDetailViewModel(
             "1",
-            StubTaskRepository(observeOne = { flow { if (fail) error("network down") else emit(tasks[0]) } }),
+            StubTaskRepository(observeOne = { flow { if (fail) throw AppException.Network() else emit(tasks[0]) } }),
         )
         collect(viewModel)
-        assertTrue(viewModel.uiState.value.task is UiState.Error)
+        assertEquals(UiState.Error(UserMessage.Network), viewModel.uiState.value.task)
 
         fail = false
         viewModel.retry()

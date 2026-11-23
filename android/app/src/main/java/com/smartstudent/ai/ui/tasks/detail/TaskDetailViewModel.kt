@@ -62,7 +62,7 @@ class TaskDetailViewModel(
         repository.observeTask(taskId)
             .map<Task?, UiState<Task>> { it?.let { task -> UiState.Success(task) } ?: UiState.Empty }
             .onStart { emit(UiState.Loading) }
-            .catch { emit(UiState.Error()) }
+            .catch { emit(UiState.Error(it.toUserMessage())) }
     }
 
     val uiState: StateFlow<TaskDetailUiState> = combine(task, actions, ::Pair)

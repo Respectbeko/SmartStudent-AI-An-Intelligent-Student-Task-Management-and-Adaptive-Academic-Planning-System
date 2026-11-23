@@ -23,6 +23,13 @@ import com.smartstudent.ai.data.remote.dto.parseApiErrorMessage
 import com.smartstudent.ai.data.repository.sampleTasks
 import com.smartstudent.ai.domain.model.TaskDeadlineOrder
 import com.smartstudent.ai.domain.model.TaskStatus
+import com.smartstudent.ai.domain.model.ConfirmedProposal
+import com.smartstudent.ai.domain.model.TaskDraft
+import com.smartstudent.ai.domain.model.TaskPriority
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,6 +37,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 /** Locks the JSON wire format documented in docs/api-contract.md. */
@@ -76,6 +84,33 @@ class ContractJsonTest {
         val encoded = json.encodeToString(TaskUpdateRequest(status = TaskStatusDto.DONE))
 
         assertEquals("""{"status":"done"}""", encoded)
+    }
+
+    @Test
+    fun `confirm and update bodies carry the same task fields as create`() {
+        fun names(descriptor: SerialDescriptor) = (0 until descriptor.elementsCount).map(descriptor::getElementName).toSet()
+        val create = names(TaskCreateRequest.serializer().descriptor)
+
+        assertEquals(create + "proposal_id", names(ConfirmedProposalDto.serializer().descriptor))
+        assertEquals(create + "status", names(TaskUpdateRequest.serializer().descriptor))
+    }
+
+    @Test
+    fun `a confirmed proposal sends the same values as creating the task`() {
+        val draft = TaskDraft(
+            title = "Lab report",
+            course = "PHYS 102",
+            description = "Error analysis",
+            dueDate = LocalDate.of(2026, 11, 20),
+            dueTime = LocalTime.of(17, 0),
+            priority = TaskPriority.HIGH,
+        )
+
+        val confirmed = json.encodeToJsonElement(ConfirmedProposal("pt1", draft).toDto(istanbul)).jsonObject
+        val created = json.encodeToJsonElement(draft.toCreateRequest(istanbul)).jsonObject
+
+        assertEquals(created, JsonObject(confirmed - "proposal_id"))
+        assertEquals(created, draft.toPatchBody(istanbul))
     }
 
     @Test
