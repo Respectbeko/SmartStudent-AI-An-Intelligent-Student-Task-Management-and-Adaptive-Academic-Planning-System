@@ -87,9 +87,12 @@ class FakeTaskRepositoryTest {
         repository.updateTask("missing", TaskDraft(title = "x"))
     }
 
-    @Test(expected = AppException.NotFound::class)
-    fun `deleting an unknown task throws NotFound`() = runTest {
-        repository.deleteTask("missing")
+    @Test
+    fun `deleting a task that's already gone succeeds`() = runTest {
+        repository.deleteTask("3")
+        repository.deleteTask("3")
+
+        assertEquals(5, repository.observeTasks().first().size)
     }
 
     @Test

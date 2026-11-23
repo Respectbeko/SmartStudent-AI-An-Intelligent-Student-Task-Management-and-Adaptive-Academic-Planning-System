@@ -11,8 +11,8 @@ sealed interface UiState<out T> {
     data object Empty : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
 
-    /** [message] is user-facing; null means "show the generic error text". */
-    data class Error(val message: String? = null) : UiState<Nothing>
+    /** Why loading failed, shown to the student. Get it from the exception with [toUserMessage]. */
+    data class Error(val message: UserMessage = UserMessage.Generic) : UiState<Nothing>
 }
 
 fun <T, R> UiState<T>.mapSuccess(transform: (T) -> R): UiState<R> = when (this) {
@@ -29,4 +29,4 @@ fun <T> List<T>.toListUiState(): UiState<List<T>> =
 fun <T> Flow<List<T>>.asListUiState(): Flow<UiState<List<T>>> =
     map { it.toListUiState() }
         .onStart { emit(UiState.Loading) }
-        .catch { emit(UiState.Error()) }
+        .catch { emit(UiState.Error(it.toUserMessage())) }

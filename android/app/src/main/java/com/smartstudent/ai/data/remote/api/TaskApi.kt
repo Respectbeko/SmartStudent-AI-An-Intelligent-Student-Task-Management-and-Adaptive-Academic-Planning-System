@@ -5,7 +5,7 @@ import com.smartstudent.ai.data.remote.dto.TaskCreateRequest
 import com.smartstudent.ai.data.remote.dto.TaskDto
 import com.smartstudent.ai.data.remote.dto.TaskExtractRequest
 import com.smartstudent.ai.data.remote.dto.TaskExtractResponse
-import com.smartstudent.ai.data.remote.dto.TaskUpdateRequest
+import kotlinx.serialization.json.JsonObject
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -34,8 +34,13 @@ interface TaskApi {
     @POST("tasks")
     suspend fun createTask(@Body request: TaskCreateRequest): TaskDto
 
+    /**
+     * Only the fields in [body] change. The body is a JSON object rather than a DTO so it can carry
+     * explicit `null`s, which clear `description`, `course` or `due_at` (contract v0.3 proposal).
+     * Build it with `patchBody` or `TaskDraft.toPatchBody` (TaskMappers.kt).
+     */
     @PATCH("tasks/{id}")
-    suspend fun updateTask(@Path("id") id: String, @Body request: TaskUpdateRequest): TaskDto
+    suspend fun updateTask(@Path("id") id: String, @Body body: JsonObject): TaskDto
 
     /** Returns 204 No Content. */
     @DELETE("tasks/{id}")

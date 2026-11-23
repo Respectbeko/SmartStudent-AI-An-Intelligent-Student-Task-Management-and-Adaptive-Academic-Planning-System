@@ -27,6 +27,7 @@ interface TaskRepository {
 
     suspend fun setStatus(id: String, status: TaskStatus): Task
 
+    /** Deletes task [id]. A task that's already gone counts as deleted, so a repeated or retried delete succeeds. */
     suspend fun deleteTask(id: String)
 
     /**

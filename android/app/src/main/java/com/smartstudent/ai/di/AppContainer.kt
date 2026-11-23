@@ -7,13 +7,16 @@ import com.smartstudent.ai.BuildConfig
 import com.smartstudent.ai.SmartStudentApplication
 import com.smartstudent.ai.data.remote.NetworkModule
 import com.smartstudent.ai.data.remote.api.AuthApi
+import com.smartstudent.ai.data.remote.api.TaskApi
 import com.smartstudent.ai.data.repository.AuthRepository
 import com.smartstudent.ai.data.repository.ChatRepository
 import com.smartstudent.ai.data.repository.FakeAuthRepository
 import com.smartstudent.ai.data.repository.FakeTaskRepository
 import com.smartstudent.ai.data.repository.NetworkAuthRepository
+import com.smartstudent.ai.data.repository.NetworkTaskRepository
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.data.repository.UnavailableChatRepository
+import com.smartstudent.ai.data.repository.clearTasksOnSignOut
 import com.smartstudent.ai.data.session.DataStoreSessionStore
 import com.smartstudent.ai.data.session.SessionStore
 import com.smartstudent.ai.data.session.currentToken
@@ -52,8 +55,14 @@ class DefaultAppContainer(context: Context) : AppContainer {
         if (BuildConfig.USE_BACKEND) NetworkAuthRepository(retrofit.create<AuthApi>(), sessionStore) else FakeAuthRepository(sessionStore)
     }
 
-    // Sample data until the backend task endpoints exist; swap in a Retrofit-backed repository then.
-    override val taskRepository: TaskRepository by lazy { FakeTaskRepository() }
+    // Sample data until the backend task endpoints run (USE_BACKEND is false by default).
+    override val taskRepository: TaskRepository by lazy {
+        if (BuildConfig.USE_BACKEND) {
+            NetworkTaskRepository(retrofit.create<TaskApi>()).also { appScope.clearTasksOnSignOut(it, sessionStore.state) }
+        } else {
+            FakeTaskRepository()
+        }
+    }
 
     // No fake AI replies: every send reports "not connected" until the backend chat endpoint exists.
     override val chatRepository: ChatRepository by lazy { UnavailableChatRepository() }

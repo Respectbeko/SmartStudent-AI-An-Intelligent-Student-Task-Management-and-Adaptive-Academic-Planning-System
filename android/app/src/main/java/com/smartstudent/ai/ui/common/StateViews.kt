@@ -63,14 +63,14 @@ fun MessageView(message: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ErrorView(message: String?, onRetry: (() -> Unit)?, modifier: Modifier = Modifier) {
+fun ErrorView(message: UserMessage, onRetry: (() -> Unit)?, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = message ?: stringResource(R.string.error_generic),
+            text = message.asString(),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.error,
             textAlign = TextAlign.Center,

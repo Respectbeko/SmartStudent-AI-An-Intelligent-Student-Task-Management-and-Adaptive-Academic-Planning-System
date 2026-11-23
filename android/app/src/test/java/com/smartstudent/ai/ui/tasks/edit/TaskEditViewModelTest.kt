@@ -173,7 +173,7 @@ class TaskEditViewModelTest {
             "1",
             StubTaskRepository(get = { if (fail) throw AppException.Network() else tasks[0] }),
         )
-        assertTrue(viewModel.uiState.value.form is UiState.Error)
+        assertEquals(UiState.Error(UserMessage.Network), viewModel.uiState.value.form)
 
         fail = false
         viewModel.retryLoad()

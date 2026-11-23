@@ -85,7 +85,6 @@ class FakeTaskRepository(
 
     override suspend fun deleteTask(id: String) {
         simulateLatency()
-        if (tasks.value.none { it.id == id }) throw AppException.NotFound()
         tasks.update { list -> list.filterNot { it.id == id } }
     }
 

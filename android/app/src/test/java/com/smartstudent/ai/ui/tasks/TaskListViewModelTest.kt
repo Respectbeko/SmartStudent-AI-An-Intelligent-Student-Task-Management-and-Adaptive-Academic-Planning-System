@@ -1,5 +1,6 @@
 package com.smartstudent.ai.ui.tasks
 
+import com.smartstudent.ai.data.AppException
 import com.smartstudent.ai.data.repository.FakeTaskRepository
 import com.smartstudent.ai.data.repository.sampleTasks
 import com.smartstudent.ai.domain.model.TaskDeadlineOrder
@@ -7,6 +8,7 @@ import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.testing.MainDispatcherRule
 import com.smartstudent.ai.testing.StubTaskRepository
 import com.smartstudent.ai.ui.common.UiState
+import com.smartstudent.ai.ui.common.UserMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -62,7 +64,7 @@ class TaskListViewModelTest {
         val repository = StubTaskRepository(
             observeAll = {
                 flow {
-                    if (fail) error("network down")
+                    if (fail) throw AppException.Network()
                     emit(listOf(sampleTask()))
                 }
             },
@@ -70,7 +72,8 @@ class TaskListViewModelTest {
         val viewModel = TaskListViewModel(repository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect {} }
 
-        assertTrue(viewModel.uiState.value.tasks is UiState.Error)
+        // The error says why, instead of the generic text.
+        assertEquals(UiState.Error(UserMessage.Network), viewModel.uiState.value.tasks)
 
         fail = false
         viewModel.retry()
