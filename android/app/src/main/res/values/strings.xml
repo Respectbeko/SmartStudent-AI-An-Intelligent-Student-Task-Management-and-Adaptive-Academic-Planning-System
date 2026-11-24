@@ -40,6 +40,10 @@
     <string name="auth_password_show">Show password</string>
     <string name="auth_password_hide">Hide password</string>
     <string name="auth_error_name_required">Enter your name</string>
+    <plurals name="auth_error_name_too_short">
+        <item quantity="one">Use at least %1$d character</item>
+        <item quantity="other">Use at least %1$d characters</item>
+    </plurals>
     <string name="auth_error_email_required">Enter your email</string>
     <string name="auth_error_email_invalid">Enter a valid email address</string>
     <string name="auth_error_password_required">Enter your password</string>

@@ -68,6 +68,7 @@ class FakeTaskRepository(
         dueDateOnly = draft.dueDateOnly,
         priority = draft.priority,
         status = TaskStatus.TODO,
+        category = draft.category,
     )
 
     override suspend fun updateTask(id: String, draft: TaskDraft): Task = modify(id) {
@@ -78,6 +79,7 @@ class FakeTaskRepository(
             dueAt = draft.dueAt,
             dueDateOnly = draft.dueDateOnly,
             priority = draft.priority,
+            category = draft.category ?: it.category,
         )
     }
 

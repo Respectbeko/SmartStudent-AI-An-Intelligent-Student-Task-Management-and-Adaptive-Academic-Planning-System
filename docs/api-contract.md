@@ -1,6 +1,6 @@
 # SmartStudent AI: API contract (Android ⇄ Backend)
 
-**Status:** Draft v0.3.1 (2026-11-22), proposed by the Android team (Person S) for the backend team (Person J) and the AI team (Person Z) to review. v0.3 records Person Z's answers to the v0.2 open questions, and v0.3.1 records Person J's first answers. Items marked **(v0.3 proposal)** are new suggestions that still need a joint review by all three of us before the contract is final. See the [changelog](#changelog).
+**Status:** Draft v0.4 (2026-11-24), proposed by the Android team (Person S) for the backend team (Person J) and the AI team (Person Z) to review. v0.3 records Person Z's answers to the v0.2 open questions, v0.3.1 Person J's first answers, and v0.4 the answers in GitHub issues #3 (Person J) and #9 (Person Z). Items still marked **(v0.3 proposal)** or **(v0.4 proposal)** need the joint review by all three of us before the contract is final. See the [changelog](#changelog).
 **Source of truth on the Android side:** `android/app/src/main/java/com/smartstudent/ai/data/remote/` (`dto/` and `api/`). The tests in `android/app/src/test/.../data/remote/` lock this format, so please raise changes here rather than diverging silently.
 
 Sections marked **Sprint 2** are needed first. Sprint 3 and 4 sections are early proposals and can change.
@@ -26,13 +26,13 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 | Base URL | `{host}/api/v1/`. The Android emulator reaches a local server at `http://10.0.2.2:8000/api/v1/`. |
 | JSON | `snake_case` keys, UTF-8. The app ignores unknown fields, so adding fields is never breaking. Removing or renaming fields is breaking. |
 | IDs | Strings (UUIDs recommended). |
-| Timestamps | ISO-8601 with a UTC offset, e.g. `"2026-11-20T21:00:00Z"`. Postgres `timestamptz` plus Pydantic `datetime` produces this. The app converts to the phone's local time. |
-| Time zone (v0.3 proposal) | Every request carries `X-Timezone: <IANA id>`, e.g. `X-Timezone: Europe/Istanbul`. The backend passes it to the AI so "due Friday" resolves to the student's Friday, and uses it for date-only deadlines (see [Deadlines](#deadlines-v03-proposal)). |
+| Timestamps | ISO-8601 with a UTC offset, e.g. `"2026-11-20T21:00:00Z"`. Confirmed in v0.4: the backend always returns time-zone-aware UTC timestamps with `Z` (Postgres `DateTime(timezone=True)`), never naive ones. The app converts to the phone's local time, and treats a timestamp without an offset as a server error. |
+| Time zone | Agreed in v0.4. Every request carries `X-Timezone: <IANA id>`, e.g. `X-Timezone: Europe/Istanbul`. The backend passes it (with the current UTC time) to the AI so "due Friday" resolves to the student's Friday, and uses it for date-only deadlines (see [Deadlines](#deadlines-agreed-in-v04)). A missing or unknown zone falls back to UTC. |
 | Dates | ISO-8601 calendar date, e.g. `"2026-11-17"`. |
 | Enums | Lower-case strings, exactly as listed below. An unknown value falls back to a default in the app. |
 | Lists | A list field with nothing in it is `[]`. The app also accepts it missing. |
 | Auth | `Authorization: Bearer <access_token>` on every endpoint except `health`, `auth/register` and `auth/login`. A missing or expired token returns `401`, and the app then sends the student back to sign in. No refresh tokens for the MVP. |
-| PATCH | Only fields present in the body change. v0.3 proposal: sending `null` for a nullable field (`description`, `course`, `due_at`) clears it, like JSON merge-patch (Pydantic's `model_dump(exclude_unset=True)` gives this). |
+| PATCH | Only fields present in the body change. Sending `null` for a nullable field (`description`, `course`, `due_at`, `due_date`) clears it, like JSON merge-patch. The backend implements this with Pydantic's `model_dump(exclude_unset=True)` (v0.4). |
 | Errors | Confirmed by Person J (v0.3.1). FastAPI defaults: `{"detail": "Human readable message"}` for `HTTPException`, and the standard `422` list `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` for validation. The app shows `detail` (or the joined `msg` values) to the user, so please write them for students, not developers. |
 | Status codes | `200` OK, `201` created, `202` accepted (async processing), `204` no content, `400/422` invalid input, `401` unauthenticated, `404` not found or not owned by the caller, `409` conflict, `413/415` bad upload, `5xx` server error. If the AI service is down or times out, please return `503` with a student-readable `detail`. |
 | Secrets | The app holds no API keys. All LLM, agent, RAG and MCP access happens server-side. |
@@ -43,11 +43,13 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `health` | | `200 {"status": "ok"}` |
-| POST | `auth/register` | `{"email", "password", "full_name"}` | `201` User · `409` if the email exists |
+| POST | `auth/register` | `{"email", "password", "full_name"}`. v0.4: `password` 8–128 characters, `full_name` 2–100 characters; otherwise `422`. | `201` User · `409` if the email exists (confirmed in v0.4) |
 | POST | `auth/login` | `{"email", "password"}` (JSON, not form data; agreed in v0.3) | `200 {"access_token": "…", "token_type": "bearer", "expires_in": 86400}` · `401`. `expires_in` (seconds) is optional. |
 | GET | `users/me` | | `200` User |
 
 User: `{"id": "u1", "email": "ada@uni.edu", "full_name": "Ada Lovelace"}`
+
+The app calls `users/me` right after `auth/login`, with the new token. There is no logout endpoint: signing out only forgets the token on the device (both confirmed in v0.4).
 
 ## Tasks (Sprint 2)
 
@@ -59,7 +61,7 @@ Each user only sees their own tasks.
 | GET | `tasks/{id}` | | `200 Task` · `404` |
 | POST | `tasks` | TaskCreate | `201 Task` |
 | PATCH | `tasks/{id}` | TaskUpdate | `200 Task` · `404` |
-| DELETE | `tasks/{id}` | | `204` · `404` |
+| DELETE | `tasks/{id}` | | `204` · `404`. The app treats `404` as success, because the task is gone either way (deleted on another device, or a retried delete that already went through). |
 
 ```json
 // Task
@@ -70,31 +72,42 @@ Each user only sees their own tasks.
   "course": "PHYS 102",                      // nullable
   "due_at": "2026-11-20T14:00:00Z",          // nullable since v0.3: no deadline
   "due_date_only": false,                    // new in v0.3; see Deadlines below
+  "due_date": null,                          // new in v0.4: "YYYY-MM-DD" when due_date_only is true, else null
   "priority": "low | medium | high",
   "status": "todo | in_progress | done",
+  "category": "assignment | exam | project | quiz | presentation | other",   // new in v0.4
   "created_at": "2026-11-01T10:00:00Z",
   "updated_at": "2026-11-02T08:30:00Z"
 }
 
-// TaskCreate: only title is required (v0.3); priority defaults to "medium"; status starts as "todo"
+// TaskCreate: only title is required (v0.3); priority defaults to "medium", category to "other";
+// status starts as "todo"
 {"title": "Essay", "description": null, "course": "HIST 110", "due_at": "2026-11-20T10:00:00Z",
- "due_date_only": false, "priority": "medium"}
+ "due_date_only": false, "priority": "medium", "category": "assignment"}
 
 // TaskUpdate: any subset of the fields
 {"status": "done"}
 ```
 
-### Deadlines (v0.3 proposal)
+### Deadlines (agreed in v0.4)
 
 Not every academic task has a deadline, and the AI must never invent one. A deadline is one of three things:
 
-| Case | `due_at` | `due_date_only` | The app shows |
-|---|---|---|---|
-| Date and time ("Friday 17:00") | the instant | `false` | "Due Fri, Nov 20 · 17:00" |
-| Date only ("by December 1") | 23:59 of that date in the student's time zone (`X-Timezone`) | `true` | "Due Tue, Dec 1" |
-| No deadline | `null` | `false` | "No deadline" |
+| Case | `due_at` | `due_date_only` | `due_date` | The app shows |
+|---|---|---|---|---|
+| Date and time ("Friday 17:00") | the instant | `false` | `null` | "Due Fri, Nov 20 · 17:00" |
+| Date only ("by December 1") | 23:59 of that date in the student's time zone (`X-Timezone`) | `true` | `"2026-12-01"` | "Due Tue, Dec 1" |
+| No deadline | `null` | `false` | `null` | "No deadline" |
 
-Why a flag instead of a separate date field: `due_at` stays a single sortable instant, so the backend can sort and filter in SQL and the study planner always has a concrete end time. A date-only task becomes overdue after 23:59 that day. Tasks without a deadline are never overdue, never "due today", and are listed last.
+- For a date-only deadline, `due_date` is the source of truth. The backend computes `due_at` from it (23:59 in the request's `X-Timezone`, not 00:00 and not the server's zone). `due_at` stays a single sortable instant, so the backend can sort and filter in SQL and the study planner always has a concrete end time.
+- The app sends `due_date` whenever a deadline is date-only (create, PATCH, confirm), together with `due_at` and `due_date_only: true`. When it sets a timed deadline or removes the deadline, it sends `due_date: null`.
+- The app reads `due_date` when `due_date_only` is true, so a date-only deadline shows on the same day in every time zone. Without `due_date` it falls back to the day of `due_at`.
+- A date-only task becomes overdue after 23:59 that day. Tasks without a deadline are never overdue, never "due today", and are listed last.
+- **(v0.4 proposal, issue #3)** On PATCH, if a request changes `due_at` of a date-only task but leaves out `due_date`, please don't silently keep the stored day: either use the new `due_at` or return `422`. The app always sends both, so this only protects other clients.
+
+### Category (new in v0.4)
+
+`category` is the kind of academic task, as the AI classifies it: `assignment`, `exam`, `project`, `quiz`, `presentation` or `other` (default). It's on `Task`, `TaskCreate`, `TaskUpdate`, `ProposedTask` and the confirm body. The app treats an unknown value as "not set". The app doesn't let the student change it yet: it sends `category` only when it knows the value, and leaves it out otherwise, so the backend keeps the stored value (or uses `other` on create).
 
 ## AI-proposed tasks (v0.2, refined in v0.3)
 
@@ -106,7 +119,7 @@ Proposals reach the app in two ways:
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask]}`, possibly empty · `404` unknown document · `409` document not `ready`. Synchronous, target 5–10 s. |
+| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, possibly empty · `404` unknown document · `409` document not `ready`. Synchronous, target 5–10 s. `warnings` (new in v0.4, default `[]`) are student-readable notes. |
 | POST | `tasks/proposals/confirm` | ConfirmProposals | `201 [Task]`, the created tasks in request order · `404` unknown proposal or another student's · `409` proposal already confirmed · `410` proposal expired · `422` invalid fields |
 
 ```json
@@ -118,7 +131,9 @@ Proposals reach the app in two ways:
   "course": "PHYS 102",                        // nullable
   "due_at": "2026-11-20T14:00:00Z",            // null when the source names no deadline; never invented
   "due_date_only": false,                      // new in v0.3; true when the source names a date but no time
+  "due_date": null,                            // new in v0.4; "YYYY-MM-DD" when due_date_only is true
   "priority": "low | medium | high",           // defaults to "medium"
+  "category": "assignment",                    // new in v0.4; see Category
   "source_document_id": "d1",                  // nullable; set when extracted from a document
   "evidence": "Lab report due Friday 17:00",   // nullable; the passage the AI based it on
   "expires_at": "2026-11-21T10:00:00Z"         // new in v0.3, nullable; confirming after this returns 410
@@ -126,13 +141,20 @@ Proposals reach the app in two ways:
 
 // ConfirmProposals: only the proposals the student accepted, with their (possibly edited) fields.
 // v0.3: due_at is optional; the student may save a task without a deadline.
+// v0.4: due_date as in Deadlines; category is left out when the app doesn't know it, and the
+// backend then keeps the proposal's category.
 {
   "tasks": [
     {"proposal_id": "pt1", "title": "Lab report: Ohm's law", "description": null,
-     "course": "PHYS 102", "due_at": "2026-11-20T14:00:00Z", "due_date_only": false, "priority": "high"}
+     "course": "PHYS 102", "due_at": "2026-11-20T14:00:00Z", "due_date_only": false, "priority": "high",
+     "category": "assignment"}
   ]
 }
 ```
+
+What the AI fills in for the MVP (Person Z, v0.4): `title`, the deadline as a date only (`due_date_only: true` with `due_date`, or no deadline), `priority` and `category`. `description`, `course`, `evidence` and `source_document_id` are `null` until document processing arrives in Sprint 4. Times of day may come later.
+
+The confirm body carries the student's edits on purpose: the student may change the title, course, deadline or priority before saving, and the saved task must have those values, not the AI's originals ("the student decides"). **(v0.4, issue #3)** The backend's first version takes only `{"proposal_ids": [...]}`; please accept the body above instead.
 
 Proposal storage (agreed in v0.3): the backend stores every proposal it returns, so each `id` can be verified, belongs to exactly one student and can be confirmed only once. Unconfirmed proposals expire after **24 hours** (initial value). Confirming is all or nothing: if any proposal in the request fails with `404`, `409` or `410`, no task is saved. Proposals that aren't in the confirm request are discarded.
 
@@ -156,6 +178,13 @@ Proposal storage (agreed in v0.3): the backend stores every proposal it returns,
 ```
 
 The backend relays messages to the AI layer (Person Z), which handles natural-language understanding, academic questions and task extraction. It can use the user's tasks and ready documents as context. When the reply relies on the student's documents, `citations` lists the sources the same way `assistant/ask` does. One assistant reply can both answer a question (`content`, `citations`) and propose tasks (`proposed_tasks`); the proposals still need the confirm endpoint before anything is saved. User messages always have empty `citations` and `proposed_tasks`.
+
+Agreed in v0.4:
+- `message` is at most 2000 characters. The app checks this before sending, and the backend returns `422` above it.
+- An unknown or expired `conversation_id` returns `404`. The app then starts a new conversation.
+- Message ids are UUIDs, unique across all conversations.
+- Target reply time 5–10 s, not guaranteed (it depends on hardware, model and request). The app's 90 s timeout is the maximum.
+- Still open: how many earlier messages the AI sees, and when a conversation expires. A course filter for chat isn't planned yet.
 
 ## Study plans (Sprint 3, proposal)
 
@@ -271,6 +300,16 @@ Images (agreed in v0.3) go through both OCR (text in photos and scans) and a vis
 
 The app shows `location` when it's present, otherwise "p. {page}", otherwise just the document name.
 
+**Web sources (v0.4 proposal).** When the student's documents don't hold enough information, the AI may use web sources (Person Z, v0.4), and the student must be able to tell them apart. Suggested shape, to be agreed in the joint review before the app uses it:
+
+```json
+{"source": "web",                  // "document" (default) | "web"
+ "url": "https://…",               // set for web sources
+ "document_id": null, "document_name": "Page title",   // document_id is null for web sources
+ "page": null, "location": null,
+ "excerpt": "…"}
+```
+
 ## Decisions from the v0.2 open questions
 
 Answered by Person Z on 2026-11-20. Person J hasn't answered yet; the auth and storage items are Person J's to implement.
@@ -296,16 +335,47 @@ Received on 2026-11-22. The other questions in GitHub issue #3 are still open; w
 | Error format (issue #3, question 6) | FastAPI defaults as described under [Conventions](#conventions): `422` validation errors and `{"detail": ...}` bodies. |
 | Backend ⇄ AI transport (part of open question 6) | An MCP server in the backend (MCP Python SDK) that the AI service's MCP client calls. The AI never accesses the database directly. |
 
-## Open questions (v0.3), for the joint review
+## Answers from Person J and Person Z (v0.4)
 
-1. **Deadlines (Person J, Person Z):** is `due_at` plus `due_date_only` (see [Deadlines](#deadlines-v03-proposal)) OK, or do you prefer a separate `due_date` field?
-2. **Time zone (Person J, Person Z):** is the `X-Timezone` request header OK, or should the time zone be stored on the user profile?
-3. **Jobs (Person J, Person Z):** is the Job shape OK? How long are finished jobs kept? Should `tasks/extract` for a large document become a job too?
-4. **PATCH null clearing (Person J):** OK to treat explicit `null` as "clear this field" for `description`, `course` and `due_at`?
-5. **Token lifetime (Person J):** how long is an access token valid, and will `auth/login` return `expires_in`?
-6. **Backend ⇄ AI interface (Person J, Person Z):** the transport is decided (MCP, see above). Still open: request and response formats, student context, proposals, citations, document references and errors. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
+Received on 2026-11-24 in GitHub issues #3 (Person J) and #9 (Person Z). Where the backend code on `main` already shows an answer, that's noted.
+
+| Topic | Answer |
+|---|---|
+| Auth | Password 8–128 characters, `409` for a taken email, `users/me` right after login, no logout endpoint (Person J). The code also requires `full_name` to be 2–100 characters and returns `expires_in: 86400`. |
+| Timestamps | Always UTC with `Z`, never naive (Person J). |
+| Deleting a missing task | `404` (Person J); the app counts it as success. |
+| Deadlines | `due_date: "YYYY-MM-DD"` for date-only deadlines (Person Z and Person J). The AI extracts dates only, for now no times (Person Z). |
+| Category | Add it to `Task` and `ProposedTask` (Person Z); the backend already has it. |
+| AI fields for the MVP | `title`, date, `priority`, `category`. `description`, `course` and `evidence` stay `null` until Sprint 4; the backend defaults `priority` to `medium` (Person Z and Person J). |
+| Proposals | Stored in a `proposed_tasks` table with UUIDs and a 24 h expiry, confirmable once (Person J). |
+| Chat | Answer and propose in one reply (Person Z). 2000 characters, enforced with `422`. `404` for an unknown or expired conversation. Message ids are globally unique UUIDs (Person J). Target 5–10 s, 90 s timeout OK (Person Z). |
+| Web sources | Planned for RAG, clearly marked, with a URL; citation shape to be agreed (Person Z). |
+| Backend ⇄ AI | MCP tools scoped to the student: tasks, availability, document metadata. The backend passes the current UTC time and the student's time zone to the AI (Person J). |
+| Demo URL | Local `http://10.0.2.2:8000/api/v1/` for now; LAN IP, tunnel or VM for the demo, to be decided before Sprint 5 (Person J). |
+
+## Open questions (v0.4), for the joint review
+
+Answered and removed since v0.3: deadline representation (`due_date`), the time zone header, PATCH `null` clearing, and token lifetime (24 h `expires_in`, `401` → sign in again).
+
+1. **Confirm body (Person J):** accept the student's edited fields, not only `proposal_ids` (see [AI-proposed tasks](#ai-proposed-tasks-v02-refined-in-v03)).
+2. **`tasks/extract` names (Person J):** the backend uses `{"message"}` → `{"proposals", "warnings"}`, the contract `{"text"}` or `{"document_id"}` → `{"proposed_tasks", "warnings"}`. Suggestion: keep the contract names, because `document_id` is needed in Sprint 4 and `proposed_tasks` matches the chat reply.
+3. **Date-only PATCH (Person J):** what happens when `due_at` changes without `due_date` (see [Deadlines](#deadlines-agreed-in-v04)).
+4. **`chat/messages` (Person J):** when the endpoint is planned. The app's network chat change will also propose `client_message_id` for safe retries on this row.
+5. **Web citations (Person J, Person Z):** the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal).
+6. **Conversation memory (Person J, Person Z):** how many earlier messages the AI sees, and when conversations expire.
+7. **Jobs (Person J, Person Z):** is the Job shape OK? How long are finished jobs kept? Should `tasks/extract` for a large document become a job too?
+8. **Backend ⇄ AI interface (Person J, Person Z):** MCP tool names and payloads. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
 
 ## Changelog
+
+**v0.4 (2026-11-24)**, after Person J's answers in issue #3 and Person Z's in issue #9:
+- Deadlines: new `due_date` (`"YYYY-MM-DD"`) for date-only deadlines on Task, TaskCreate, TaskUpdate, ProposedTask and the confirm body. The backend computes `due_at` from it. `null` clears it on PATCH.
+- New `category` (`assignment|exam|project|quiz|presentation|other`, default `other`) on the same types.
+- `tasks/extract` response: `warnings`.
+- Confirmed: timestamps always UTC with `Z`, `X-Timezone` (UTC fallback), PATCH `null` clearing, auth rules (password 8–128, `full_name` 2–100, `409`, `users/me` after login, no logout), the 2000-character chat limit, `404` for an unknown conversation, UUID message ids.
+- Recorded what the AI fills in for the MVP, and that the confirm body keeps the student's edits.
+- Web-source citations proposed (`source`, `url`). (proposal)
+- Open questions renumbered: 4 answered, new ones on the confirm body, `tasks/extract` names, date-only PATCH, the chat endpoint, web citations and conversation memory.
 
 **v0.3.1 (2026-11-22)**, after Person J's first answers:
 - Recorded Person J's answers: FastAPI + Pydantic, and the FastAPI default error format is confirmed.
