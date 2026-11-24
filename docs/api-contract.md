@@ -29,7 +29,7 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 | Timestamps | ISO-8601 with a UTC offset, e.g. `"2026-11-20T21:00:00Z"`. Confirmed in v0.4: the backend always returns time-zone-aware UTC timestamps with `Z` (Postgres `DateTime(timezone=True)`), never naive ones. The app converts to the phone's local time, and treats a timestamp without an offset as a server error. |
 | Time zone | Agreed in v0.4. Every request carries `X-Timezone: <IANA id>`, e.g. `X-Timezone: Europe/Istanbul`. The backend passes it (with the current UTC time) to the AI so "due Friday" resolves to the student's Friday, and uses it for date-only deadlines (see [Deadlines](#deadlines-agreed-in-v04)). A missing or unknown zone falls back to UTC. |
 | Dates | ISO-8601 calendar date, e.g. `"2026-11-17"`. |
-| Enums | Lower-case strings, exactly as listed below. An unknown value falls back to a default in the app. |
+| Enums | Lower-case strings, exactly as listed below, in requests and responses. An unknown value falls back to a default in the app, so a different spelling isn't an error but loses the value (e.g. `"completed"` would show as `todo`). The AI service may use other spellings internally; the backend converts them before they reach the API. |
 | Lists | A list field with nothing in it is `[]`. The app also accepts it missing. |
 | Auth | `Authorization: Bearer <access_token>` on every endpoint except `health`, `auth/register` and `auth/login`. A missing or expired token returns `401`, and the app then sends the student back to sign in. No refresh tokens for the MVP. |
 | PATCH | Only fields present in the body change. Sending `null` for a nullable field (`description`, `course`, `due_at`, `due_date`) clears it, like JSON merge-patch. The backend implements this with Pydantic's `model_dump(exclude_unset=True)` (v0.4). |
@@ -363,8 +363,9 @@ Answered and removed since v0.3: deadline representation (`due_date`), the time 
 4. **`chat/messages` (Person J):** when the endpoint is planned. The app's network chat change will also propose `client_message_id` for safe retries on this row.
 5. **Web citations (Person J, Person Z):** the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal).
 6. **Conversation memory (Person J, Person Z):** how many earlier messages the AI sees, and when conversations expire.
-7. **Jobs (Person J, Person Z):** is the Job shape OK? How long are finished jobs kept? Should `tasks/extract` for a large document become a job too?
-8. **Backend ⇄ AI interface (Person J, Person Z):** MCP tool names and payloads. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
+7. **Enum values (Person J, issue #3):** the backend code on `main` uses `pending`/`completed` for `status` and capitalized `category` values (`"Assignment"`, …). Please use the contract values: `todo | in_progress | done` and `assignment | exam | project | quiz | presentation | other`.
+8. **Jobs (Person J, Person Z):** is the Job shape OK? How long are finished jobs kept? Should `tasks/extract` for a large document become a job too?
+9. **Backend ⇄ AI interface (Person J, Person Z):** MCP tool names and payloads. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
 
 ## Changelog
 
@@ -375,7 +376,8 @@ Answered and removed since v0.3: deadline representation (`due_date`), the time 
 - Confirmed: timestamps always UTC with `Z`, `X-Timezone` (UTC fallback), PATCH `null` clearing, auth rules (password 8–128, `full_name` 2–100, `409`, `users/me` after login, no logout), the 2000-character chat limit, `404` for an unknown conversation, UUID message ids.
 - Recorded what the AI fills in for the MVP, and that the confirm body keeps the student's edits.
 - Web-source citations proposed (`source`, `url`). (proposal)
-- Open questions renumbered: 4 answered, new ones on the confirm body, `tasks/extract` names, date-only PATCH, the chat endpoint, web citations and conversation memory.
+- Conventions: enum values must be exactly the listed lower-case strings in requests and responses.
+- Open questions renumbered: 4 answered, new ones on the confirm body, `tasks/extract` names, date-only PATCH, the chat endpoint, web citations, conversation memory and the backend's enum values.
 
 **v0.3.1 (2026-11-22)**, after Person J's first answers:
 - Recorded Person J's answers: FastAPI + Pydantic, and the FastAPI default error format is confirmed.
