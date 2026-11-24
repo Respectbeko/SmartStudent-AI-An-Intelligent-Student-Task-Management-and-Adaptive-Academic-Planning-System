@@ -36,7 +36,7 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 | Errors | Confirmed by Person J (v0.3.1). FastAPI defaults: `{"detail": "Human readable message"}` for `HTTPException`, and the standard `422` list `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` for validation. The app shows `detail` (or the joined `msg` values) to the user, so please write them for students, not developers. |
 | Status codes | `200` OK, `201` created, `202` accepted (async processing), `204` no content, `400/422` invalid input, `401` unauthenticated, `404` not found or not owned by the caller, `409` conflict, `413/415` bad upload, `5xx` server error. If the AI service is down or times out, please return `503` with a student-readable `detail`. |
 | Secrets | The app holds no API keys. All LLM, agent, RAG and MCP access happens server-side. |
-| Timeouts | The app waits up to 90 s for a response. Chat replies and `tasks/extract` stay synchronous (target 5–10 s). Study-plan generation and document processing are asynchronous (`202`, see [Jobs](#jobs-v03-proposal)). Any other operation that can exceed 90 s should become a job too. |
+| Timeouts | The app waits up to 90 s for a response. Chat replies and `tasks/extract` for text stay synchronous: chat takes about 5–15 s, and 15–45 s when it searches several documents (Person J, v0.4, on Ollama with Qwen 2.5 3B). Study-plan generation, document processing and `tasks/extract` for a large document are asynchronous (`202`, see [Jobs](#jobs-agreed-in-v04)). Any other operation that can exceed 90 s should become a job too. |
 
 ## Health and auth
 
@@ -119,7 +119,7 @@ Proposals reach the app in two ways:
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, possibly empty · `404` unknown document · `409` document not `ready`. Synchronous, target 5–10 s. `warnings` (new in v0.4, default `[]`) are student-readable notes. |
+| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, possibly empty · `404` unknown document · `409` document not `ready`. Synchronous for `text`. v0.4: for a large document, the backend may return `202 Job` instead (see [Jobs](#jobs-agreed-in-v04) and open question 8). `warnings` (new in v0.4, default `[]`) are student-readable notes. |
 | POST | `tasks/proposals/confirm` | ConfirmProposals | `201 [Task]`, the created tasks in request order · `404` unknown proposal or another student's · `409` proposal already confirmed · `410` proposal expired · `422` invalid fields |
 
 ```json
@@ -183,7 +183,7 @@ Agreed in v0.4:
 - `message` is at most 2000 characters. The app checks this before sending, and the backend returns `422` above it.
 - An unknown or expired `conversation_id` returns `404`. The app then starts a new conversation.
 - Message ids are UUIDs, unique across all conversations.
-- Target reply time 5–10 s, not guaranteed (it depends on hardware, model and request). The app's 90 s timeout is the maximum.
+- Replies take about 5–15 s, and 15–45 s when the AI searches several documents (Person J, on Ollama with Qwen 2.5 3B; Person Z's first target was 5–10 s). Not guaranteed, it depends on hardware, model and request. The app's 90 s timeout is the maximum, and the backend returns `503` if the AI service is down or times out.
 - Still open: how many earlier messages the AI sees, and when a conversation expires. A course filter for chat isn't planned yet.
 
 ## Study plans (Sprint 3, proposal)
@@ -218,7 +218,7 @@ Agreed in v0.4:
 
 `unscheduled` is part of the scheduling result: open tasks the planner couldn't fit into the window. The app shows them as a warning under the sessions so the student can extend the window, raise the daily minutes or reprioritize.
 
-## Jobs (v0.3 proposal)
+## Jobs (agreed in v0.4)
 
 Long-running AI work returns `202 Accepted` with a Job, and the app polls it. Study-plan generation is the first user. Any other operation that turns out to take longer than 90 s can move to the same pattern without new endpoints.
 
@@ -239,7 +239,9 @@ Long-running AI work returns `202 Accepted` with a Job, and the app polls it. St
 }
 ```
 
-The app polls about every 2 seconds while the screen is open and gives up after 5 minutes with an error. A failed job shows `error_message`.
+The app polls about every 2 seconds while the screen is open and gives up after 5 minutes with an error. A failed job shows `error_message`. Finished jobs are kept for 24 hours, then `GET jobs/{id}` returns `404` (Person J, v0.4).
+
+v0.4: `tasks/extract` with a `document_id` for a large document returns `202 Job` (type `task_extraction`), while extraction from `text` stays synchronous (Person J). How the app gets the proposals once the job succeeds is open question 8.
 
 Documents keep their own `status` (`processing → ready | failed`) instead of a separate job, because the student already sees each document's state in the document list. If the backend prefers to run document processing through the same job system internally, that's fine, as long as `GET documents/{id}` reflects it.
 
@@ -312,7 +314,7 @@ The app shows `location` when it's present, otherwise "p. {page}", otherwise jus
 
 ## Decisions from the v0.2 open questions
 
-Answered by Person Z on 2026-11-20. Person J hasn't answered yet; the auth and storage items are Person J's to implement.
+Answered by Person Z on 2026-11-20. Person J confirmed 1, 2, 4, 5, 7 and 8 on 2026-11-24 (issue #3, see the v0.4 answers below); the auth and storage items are Person J's to implement.
 
 | # | Question | Decision |
 |---|---|---|
@@ -348,14 +350,20 @@ Received on 2026-11-24 in GitHub issues #3 (Person J) and #9 (Person Z). Where t
 | Category | Add it to `Task` and `ProposedTask` (Person Z); the backend already has it. |
 | AI fields for the MVP | `title`, date, `priority`, `category`. `description`, `course` and `evidence` stay `null` until Sprint 4; the backend defaults `priority` to `medium` (Person Z and Person J). |
 | Proposals | Stored in a `proposed_tasks` table with UUIDs and a 24 h expiry, confirmable once (Person J). |
-| Chat | Answer and propose in one reply (Person Z). 2000 characters, enforced with `422`. `404` for an unknown or expired conversation. Message ids are globally unique UUIDs (Person J). Target 5–10 s, 90 s timeout OK (Person Z). |
+| Login and token | JSON login returning `access_token`, `token_type` and `expires_in: 86400`: tokens last 24 h, there's no refresh token, and a `401` signs the student out (Person J). |
+| PATCH and time zone | Explicit `null` clears a nullable field, omitted fields stay unchanged. `X-Timezone` on every request, UTC when it's missing (Person J). |
+| Jobs | Shape OK. Finished jobs kept 24 h. `tasks/extract` for a large document returns `202 Job`; text extraction stays synchronous (Person J). |
+| Proposals (confirm) | Confirming runs in one database transaction, so it's all or nothing (Person J). |
+| v0.2 decisions | Upload limits (10 MB with `413`, 100 pages, about 20 MP), no pagination, chat `document_ids`, and subtasks postponed are all confirmed (Person J). |
+| Chat | Answer and propose in one reply (Person Z). 2000 characters, enforced with `422`. `404` for an unknown or expired conversation. Message ids are globally unique UUIDs (Person J). About 5–15 s per reply, 15–45 s with document search; `503` when the AI is down or times out; 90 s timeout OK (Person J and Person Z). |
 | Web sources | Planned for RAG, clearly marked, with a URL; citation shape to be agreed (Person Z). |
 | Backend ⇄ AI | MCP tools scoped to the student: tasks, availability, document metadata. The backend passes the current UTC time and the student's time zone to the AI (Person J). |
+| Local testing | `health` runs now. `auth/*` and `tasks/*` are expected to run locally on port 8000 (`http://10.0.2.2:8000/api/v1/` from the emulator) by **Wed 2026-11-25**. |
 | Demo URL | Local `http://10.0.2.2:8000/api/v1/` for now; LAN IP, tunnel or VM for the demo, to be decided before Sprint 5 (Person J). |
 
 ## Open questions (v0.4), for the joint review
 
-Answered and removed since v0.3: deadline representation (`due_date`), the time zone header, PATCH `null` clearing, and token lifetime (24 h `expires_in`, `401` → sign in again).
+Answered and removed since v0.3: deadline representation (`due_date`), the time zone header, PATCH `null` clearing, token lifetime (24 h `expires_in`, `401` → sign in again), and the Job shape and retention (24 h).
 
 1. **Confirm body (Person J):** accept the student's edited fields, not only `proposal_ids` (see [AI-proposed tasks](#ai-proposed-tasks-v02-refined-in-v03)).
 2. **`tasks/extract` names (Person J):** the backend uses `{"message"}` → `{"proposals", "warnings"}`, the contract `{"text"}` or `{"document_id"}` → `{"proposed_tasks", "warnings"}`. Suggestion: keep the contract names, because `document_id` is needed in Sprint 4 and `proposed_tasks` matches the chat reply.
@@ -364,7 +372,7 @@ Answered and removed since v0.3: deadline representation (`due_date`), the time 
 5. **Web citations (Person J, Person Z):** the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal).
 6. **Conversation memory (Person J, Person Z):** how many earlier messages the AI sees, and when conversations expire.
 7. **Enum values (Person J, issue #3):** the backend code on `main` uses `pending`/`completed` for `status` and capitalized `category` values (`"Assignment"`, …). Please use the contract values: `todo | in_progress | done` and `assignment | exam | project | quiz | presentation | other`.
-8. **Jobs (Person J, Person Z):** is the Job shape OK? How long are finished jobs kept? Should `tasks/extract` for a large document become a job too?
+8. **Extraction jobs (Person J):** when `tasks/extract` returns `202 Job` for a large document, how does the app get the proposals after the job succeeds? Suggestion: `result_id` is an extraction id, and `GET tasks/extract/{result_id}` returns the same `{"proposed_tasks", "warnings"}` body as the synchronous call. Which size counts as "large"?
 9. **Backend ⇄ AI interface (Person J, Person Z):** MCP tool names and payloads. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
 
 ## Changelog
@@ -377,7 +385,9 @@ Answered and removed since v0.3: deadline representation (`due_date`), the time 
 - Recorded what the AI fills in for the MVP, and that the confirm body keeps the student's edits.
 - Web-source citations proposed (`source`, `url`). (proposal)
 - Conventions: enum values must be exactly the listed lower-case strings in requests and responses.
-- Open questions renumbered: 4 answered, new ones on the confirm body, `tasks/extract` names, date-only PATCH, the chat endpoint, web citations, conversation memory and the backend's enum values.
+- Person J's full answers recorded: login and token, PATCH, time zone, Jobs (shape OK, 24 h retention), transactional confirm, the v0.2 decisions, chat latency (5–15 s, 15–45 s with documents) and the local test date.
+- Jobs: agreed. `tasks/extract` for a large document returns `202 Job`; text stays synchronous.
+- Open questions renumbered: 5 answered, new ones on the confirm body, `tasks/extract` names, date-only PATCH, the chat endpoint, web citations, conversation memory, the backend's enum values and extraction jobs.
 
 **v0.3.1 (2026-11-22)**, after Person J's first answers:
 - Recorded Person J's answers: FastAPI + Pydantic, and the FastAPI default error format is confirmed.
