@@ -76,7 +76,7 @@ fun ChatScreen(
     onSend: () -> Unit,
     onRetry: (Long) -> Unit,
     modifier: Modifier = Modifier,
-    onReviewProposals: (replyId: String) -> Unit = {},
+    onReviewProposals: (replyKey: String) -> Unit = {},
     reviewActions: ProposalReviewActions = ProposalReviewActions(),
 ) {
     Scaffold(
@@ -140,8 +140,8 @@ private fun MessageList(state: ChatUiState, onRetry: (Long) -> Unit, onReviewPro
                 is ChatEntry.Outgoing -> OutgoingBubble(entry, retryEnabled = !state.isSending, onRetry = { onRetry(entry.localId) })
                 is ChatEntry.Reply -> ReplyBubble(
                     reply = entry.reply,
-                    outcome = state.proposalOutcomes[entry.reply.id],
-                    onReviewProposals = { onReviewProposals(entry.reply.id) },
+                    outcome = state.proposalOutcomes[entry.key],
+                    onReviewProposals = { onReviewProposals(entry.key) },
                 )
             }
         }
@@ -180,16 +180,18 @@ private fun OutgoingBubble(message: ChatEntry.Outgoing, retryEnabled: Boolean, o
 private fun ReplyBubble(reply: AssistantReply, outcome: ProposalOutcome?, onReviewProposals: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Surface(
+        // A reply that only proposes tasks may have no text; don't draw an empty bubble for it.
+        val hasText = reply.text.isNotBlank()
+        if (hasText || reply.citations.isNotEmpty()) Surface(
             color = colors.surfaceContainerHigh,
             contentColor = colors.onSurface,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.widthIn(max = 300.dp),
         ) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(reply.text, style = MaterialTheme.typography.bodyLarge)
+                if (hasText) Text(reply.text, style = MaterialTheme.typography.bodyLarge)
                 if (reply.citations.isNotEmpty()) {
-                    HorizontalDivider()
+                    if (hasText) HorizontalDivider()
                     Text(
                         stringResource(R.string.chat_sources),
                         style = MaterialTheme.typography.labelLarge,
@@ -308,6 +310,7 @@ private fun ChatScreenPreview() {
                 entries = listOf(
                     ChatEntry.Outgoing(2, "Add the deadlines from the syllabus", Delivery.SENT),
                     ChatEntry.Reply(
+                        3,
                         AssistantReply(
                             conversationId = "c1",
                             id = "m2",
@@ -320,6 +323,7 @@ private fun ChatScreenPreview() {
                     ),
                     ChatEntry.Outgoing(0, "What does the syllabus say about the final exam?", Delivery.SENT),
                     ChatEntry.Reply(
+                        1,
                         AssistantReply(
                             conversationId = "c1",
                             id = "m1",

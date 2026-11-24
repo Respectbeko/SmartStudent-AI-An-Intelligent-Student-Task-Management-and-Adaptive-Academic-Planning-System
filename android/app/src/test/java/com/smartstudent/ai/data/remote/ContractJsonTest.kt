@@ -222,6 +222,14 @@ class ContractJsonTest {
     }
 
     @Test
+    fun `v0_4 chat request carries the client message id`() {
+        assertEquals(
+            """{"message":"Hi","client_message_id":"cm-1"}""",
+            json.encodeToString(ChatSendRequest(message = "Hi", clientMessageId = "cm-1")),
+        )
+    }
+
+    @Test
     fun `v0_3 job decodes while running and after success`() {
         val running = json.decodeFromString<JobDto>(
             """{"id":"j1","type":"study_plan_generation","status":"running","result_id":null,

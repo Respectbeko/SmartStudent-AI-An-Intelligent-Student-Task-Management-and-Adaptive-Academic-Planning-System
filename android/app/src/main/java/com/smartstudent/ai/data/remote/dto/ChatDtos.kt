@@ -28,6 +28,11 @@ data class ChatSendRequest(
     @SerialName("conversation_id") val conversationId: String? = null,
     /** v0.3: restrict document context to these documents; null means all of the student's ready documents. */
     @SerialName("document_ids") val documentIds: List<String>? = null,
+    /**
+     * v0.4 proposal: the app's id for this message, the same on every retry, so the backend can recognise a repeat
+     * (e.g. after a timeout) and return the reply it already gave instead of asking the AI again.
+     */
+    @SerialName("client_message_id") val clientMessageId: String? = null,
 )
 
 @Serializable

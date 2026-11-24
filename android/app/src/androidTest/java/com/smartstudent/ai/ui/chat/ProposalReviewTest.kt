@@ -42,7 +42,7 @@ class ProposalReviewTest {
     private val tasks = FakeTaskRepository(latencyMillis = 0)
 
     private val proposingAssistant = object : ChatRepository {
-        override suspend fun send(message: String, conversationId: String?) = AssistantReply(
+        override suspend fun send(message: String, conversationId: String?, clientMessageId: String) = AssistantReply(
             conversationId = "c1",
             id = "r1",
             text = "I found two deadlines in your syllabus.",
