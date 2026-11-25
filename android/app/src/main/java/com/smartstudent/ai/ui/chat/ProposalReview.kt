@@ -24,7 +24,8 @@ data class ProposalItem(
  * and confirming is all or nothing (contract `tasks/proposals/confirm`).
  */
 data class ProposalReview(
-    val replyId: String,
+    /** The reply's [ChatEntry.key]. */
+    val replyKey: String,
     val items: List<ProposalItem>,
     /** False while the sheet is closed; edits are kept so reopening it continues where the student left off. */
     val isOpen: Boolean = true,

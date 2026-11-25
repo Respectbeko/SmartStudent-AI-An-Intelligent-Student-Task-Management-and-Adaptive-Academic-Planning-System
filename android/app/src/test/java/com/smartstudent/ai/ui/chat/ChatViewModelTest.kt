@@ -34,8 +34,10 @@ class ChatViewModelTest {
         private val respond: suspend (String, String?) -> AssistantReply,
     ) : ChatRepository {
         val calls = mutableListOf<Pair<String, String?>>()
-        override suspend fun send(message: String, conversationId: String?): AssistantReply {
+        val clientMessageIds = mutableListOf<String>()
+        override suspend fun send(message: String, conversationId: String?, clientMessageId: String): AssistantReply {
             calls += message to conversationId
+            clientMessageIds += clientMessageId
             return respond(message, conversationId)
         }
     }
@@ -43,6 +45,10 @@ class ChatViewModelTest {
     private fun reply(id: String, text: String = "Reply $id") = AssistantReply(conversationId = "c1", id = id, text = text)
 
     private val ChatUiState.outgoing get() = entries.filterIsInstance<ChatEntry.Outgoing>()
+
+    /** The [ChatEntry.key] of the reply with backend id [replyId]; reviews and outcomes are keyed by it. */
+    private fun ChatViewModel.keyOf(replyId: String): String =
+        uiState.value.entries.filterIsInstance<ChatEntry.Reply>().single { it.reply.id == replyId }.key
 
     @Test
     fun `blank input is not sent`() {
@@ -105,6 +111,134 @@ class ChatViewModelTest {
         assertEquals(Delivery.SENT, state.outgoing.single().delivery)
         assertNull(state.error)
         assertEquals(listOf("Hello", "Hello"), repository.calls.map { it.first })
+    }
+
+    @Test
+    fun `a conversation the backend no longer knows is forgotten, so Retry starts a new one`() = runTest {
+        val repository = RecordingRepository { text, conversationId ->
+            when {
+                text == "Hello" -> reply("m0")
+                conversationId == "c1" -> throw AppException.NotFound()
+                else -> AssistantReply(conversationId = "c2", id = "m1", text = "New conversation")
+            }
+        }
+        val viewModel = ChatViewModel(repository)
+        viewModel.onInputChange("Hello")
+        viewModel.send()
+        viewModel.onInputChange("And then?")
+        viewModel.send()
+
+        val failed = viewModel.uiState.value.outgoing.last()
+        assertEquals(Delivery.FAILED, failed.delivery)
+        assertEquals(UserMessage.ConversationEnded, viewModel.uiState.value.error)
+
+        viewModel.retry(failed.localId)
+        viewModel.onInputChange("Thanks")
+        viewModel.send()
+
+        assertEquals(Delivery.SENT, viewModel.uiState.value.outgoing.first { it.localId == failed.localId }.delivery)
+        assertNull(viewModel.uiState.value.error)
+        assertEquals(
+            listOf("Hello" to null, "And then?" to "c1", "And then?" to null, "Thanks" to "c2"),
+            repository.calls,
+        )
+    }
+
+    @Test
+    fun `a retried reply from an older conversation doesn't switch the chat away from the current one`() = runTest {
+        // A's first attempt times out after the backend started conversation cX. B then starts cY. Retrying A gets
+        // A's stored reply back, which still says cX.
+        var timeOut = true
+        val repository = RecordingRepository { text, _ ->
+            when {
+                text == "A" && timeOut -> throw AppException.Network()
+                text == "A" -> AssistantReply(conversationId = "cX", id = "mA", text = "Stored reply to A")
+                text == "B" -> AssistantReply(conversationId = "cY", id = "mB", text = "Reply to B")
+                else -> AssistantReply(conversationId = "cY", id = "mC", text = "Reply to C")
+            }
+        }
+        val viewModel = ChatViewModel(repository)
+        viewModel.onInputChange("A")
+        viewModel.send()
+        val failed = viewModel.uiState.value.outgoing.single()
+        viewModel.onInputChange("B")
+        viewModel.send()
+
+        timeOut = false
+        viewModel.retry(failed.localId)
+        viewModel.onInputChange("C")
+        viewModel.send()
+
+        assertEquals(listOf("A" to null, "B" to null, "A" to "cY", "C" to "cY"), repository.calls)
+    }
+
+    @Test
+    fun `a 404 on a new conversation means the chat endpoint is missing`() = runTest {
+        val viewModel = ChatViewModel(RecordingRepository { _, _ -> throw AppException.NotFound() })
+        viewModel.onInputChange("Hello")
+        viewModel.send()
+
+        assertEquals(UserMessage.ServiceUnavailable, viewModel.uiState.value.error)
+    }
+
+    @Test
+    fun `replies with the same backend id stay separate entries with their own proposals`() = runTest {
+        // E.g. ids numbered per conversation: the first reply of a new conversation repeats an earlier id.
+        val sent = mutableListOf<List<ConfirmedProposal>>()
+        val viewModel = ChatViewModel(
+            RecordingRepository { text, _ -> AssistantReply(conversationId = "c1", id = "m1", text = text, proposedTasks = proposals) },
+            StubTaskRepository(confirm = { sent += it; emptyList() }),
+        )
+        repeat(2) {
+            viewModel.onInputChange("Message $it")
+            viewModel.send()
+        }
+        val (first, second) = viewModel.uiState.value.entries.filterIsInstance<ChatEntry.Reply>()
+        assertEquals("Entry keys must be unique for the message list", 4, viewModel.uiState.value.entries.map { it.key }.toSet().size)
+
+        viewModel.openReview(first.key)
+        viewModel.confirmProposals()
+
+        assertEquals(1, sent.size)
+        assertEquals(mapOf(first.key to ProposalOutcome.Added(2)), viewModel.uiState.value.proposalOutcomes)
+        viewModel.openReview(second.key)
+        assertEquals(second.key, viewModel.uiState.value.review!!.replyKey)
+    }
+
+    @Test
+    fun `a retry sends the same client message id, so the backend can spot a repeat`() = runTest {
+        var fail = true
+        val repository = RecordingRepository { text, _ -> if (fail) throw AppException.Network() else reply(text) }
+        var n = 0
+        val viewModel = ChatViewModel(repository, StubTaskRepository(), newMessageId = { "cm-${n++}" })
+        viewModel.onInputChange("Hello")
+        viewModel.send()
+
+        fail = false
+        viewModel.retry(viewModel.uiState.value.outgoing.single().localId)
+        viewModel.onInputChange("Thanks")
+        viewModel.send()
+
+        assertEquals(listOf("cm-0", "cm-0", "cm-1"), repository.clientMessageIds)
+    }
+
+    @Test
+    fun `after a 404 a retry gets a new client message id`() = runTest {
+        // The backend didn't take the attempt, so the retry (in a new conversation) is a new message.
+        var notFound = false
+        val repository = RecordingRepository { text, _ -> if (notFound) throw AppException.NotFound() else reply(text) }
+        var n = 0
+        val viewModel = ChatViewModel(repository, StubTaskRepository(), newMessageId = { "cm-${n++}" })
+        viewModel.onInputChange("Hello")
+        viewModel.send()
+
+        notFound = true
+        viewModel.onInputChange("And then?")
+        viewModel.send()
+        notFound = false
+        viewModel.retry(viewModel.uiState.value.outgoing.last().localId)
+
+        assertEquals(listOf("cm-0", "cm-1", "cm-2"), repository.clientMessageIds)
     }
 
     @Test
@@ -181,7 +315,7 @@ class ChatViewModelTest {
         ChatViewModel(proposingRepository(), StubTaskRepository(confirm = confirm)).apply {
             onInputChange("Add my syllabus deadlines")
             send()
-            openReview("r1")
+            openReview(keyOf("r1"))
         }
 
     @Test
@@ -211,7 +345,7 @@ class ChatViewModelTest {
         assertEquals(listOf(ConfirmedProposal("p1", proposals[0].toDraft().copy(title = "Lab report 1: circuits"))), sent)
         val state = viewModel.uiState.value
         assertNull(state.review)
-        assertEquals(ProposalOutcome.Added(1), state.proposalOutcomes["r1"])
+        assertEquals(ProposalOutcome.Added(1), state.proposalOutcomes[viewModel.keyOf("r1")])
     }
 
     @Test
@@ -219,7 +353,7 @@ class ChatViewModelTest {
         val viewModel = chatWithProposals { error("must not be called") }
 
         viewModel.closeReview()
-        viewModel.openReview("r1")
+        viewModel.openReview(viewModel.keyOf("r1"))
         viewModel.closeReview()
 
         assertTrue(viewModel.uiState.value.proposalOutcomes.isEmpty())
@@ -233,7 +367,7 @@ class ChatViewModelTest {
 
         viewModel.closeReview()
         assertFalse(viewModel.uiState.value.review!!.isOpen)
-        viewModel.openReview("r1")
+        viewModel.openReview(viewModel.keyOf("r1"))
 
         val review = viewModel.uiState.value.review!!
         assertTrue(review.isOpen)
@@ -281,7 +415,7 @@ class ChatViewModelTest {
         assertTrue(review.items[0].accepted)
 
         pending.complete(emptyList())
-        assertEquals(ProposalOutcome.Added(2), viewModel.uiState.value.proposalOutcomes["r1"])
+        assertEquals(ProposalOutcome.Added(2), viewModel.uiState.value.proposalOutcomes[viewModel.keyOf("r1")])
     }
 
     @Test
@@ -297,7 +431,7 @@ class ChatViewModelTest {
 
         fail = false
         viewModel.confirmProposals()
-        assertEquals(ProposalOutcome.Added(2), viewModel.uiState.value.proposalOutcomes["r1"])
+        assertEquals(ProposalOutcome.Added(2), viewModel.uiState.value.proposalOutcomes[viewModel.keyOf("r1")])
     }
 
     @Test
@@ -307,12 +441,12 @@ class ChatViewModelTest {
         viewModel.confirmProposals()
 
         val state = viewModel.uiState.value
-        assertEquals(ProposalOutcome.Expired, state.proposalOutcomes["r1"])
+        assertEquals(ProposalOutcome.Expired, state.proposalOutcomes[viewModel.keyOf("r1")])
         assertEquals(UserMessage.ProposalsExpired, state.review!!.error)
         assertFalse(state.review.canConfirm)
 
         viewModel.closeReview()
-        viewModel.openReview("r1")
+        viewModel.openReview(viewModel.keyOf("r1"))
         assertFalse(viewModel.uiState.value.review!!.isOpen)
     }
 
@@ -321,7 +455,7 @@ class ChatViewModelTest {
         val viewModel = chatWithProposals { emptyList() }
         viewModel.confirmProposals()
 
-        viewModel.openReview("r1")
+        viewModel.openReview(viewModel.keyOf("r1"))
 
         assertNull(viewModel.uiState.value.review)
     }
@@ -341,27 +475,27 @@ class ChatViewModelTest {
             viewModel.send()
         }
 
-        viewModel.openReview("r1")
+        viewModel.openReview(viewModel.keyOf("r1"))
         viewModel.setProposalAccepted(1, false)
         viewModel.updateProposalDraft(0) { it.copy(title = "Edited in r1") }
         viewModel.closeReview()
 
-        viewModel.openReview("r2")
+        viewModel.openReview(viewModel.keyOf("r2"))
         val second = viewModel.uiState.value.review!!
-        assertEquals("r2", second.replyId)
+        assertEquals(viewModel.keyOf("r2"), second.replyKey)
         assertTrue(second.items.all { it.accepted })
         viewModel.setProposalAccepted(0, false)
         viewModel.closeReview()
 
-        viewModel.openReview("r1")
+        viewModel.openReview(viewModel.keyOf("r1"))
         val first = viewModel.uiState.value.review!!
-        assertEquals("r1", first.replyId)
+        assertEquals(viewModel.keyOf("r1"), first.replyKey)
         assertTrue(first.isOpen)
         assertEquals("Edited in r1", first.items[0].draft.title)
         assertFalse(first.items[1].accepted)
         viewModel.closeReview()
 
-        viewModel.openReview("r2")
+        viewModel.openReview(viewModel.keyOf("r2"))
         assertFalse(viewModel.uiState.value.review!!.items[0].accepted)
     }
 

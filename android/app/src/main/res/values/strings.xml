@@ -26,6 +26,7 @@
     <string name="error_invalid_credentials">Wrong email or password.</string>
     <string name="error_email_taken">An account with this email already exists. Sign in instead.</string>
     <string name="error_session_expired">Your session has expired. Please sign in again.</string>
+    <string name="error_conversation_ended">This conversation is no longer available. Tap Retry to send your message in a new one.</string>
 
     <string name="auth_sign_in_subtitle">Sign in to see your tasks and deadlines.</string>
     <string name="auth_sign_in">Sign in</string>

@@ -164,7 +164,7 @@ Proposal storage (agreed in v0.3): the backend stores every proposal it returns,
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `chat/messages` | `{"message": "…", "conversation_id": "c1", "document_ids": ["d1"]}`. Omit `conversation_id` to start a new conversation. `document_ids` (new in v0.3) is optional; omitted or `null` means all of the student's ready documents. | `200 {"conversation_id": "c1", "reply": ChatMessage}`. Synchronous; the backend returns `503` if the AI doesn't answer in time. |
+| POST | `chat/messages` | `{"message": "…", "conversation_id": "c1", "document_ids": ["d1"]}`. Omit `conversation_id` to start a new conversation. `document_ids` (new in v0.3) is optional; omitted or `null` means all of the student's ready documents. **(decided in v0.4)** `client_message_id` (optional string, sent by the app) is the same on every retry of one message. If the backend already answered that id for this student, it returns the same reply again without asking the AI, so a retry after a timeout doesn't produce a second answer or duplicate proposals. A reply with an empty `content` has at least one proposed task. A continued conversation is answered in the same conversation; the app only adopts a reply's `conversation_id` when its message started a new conversation. | `200 {"conversation_id": "c1", "reply": ChatMessage}`. Synchronous; the backend returns `503` if the AI doesn't answer in time. |
 | GET | `chat/conversations/{id}/messages` | | `200 [ChatMessage]`, oldest first |
 
 ```json

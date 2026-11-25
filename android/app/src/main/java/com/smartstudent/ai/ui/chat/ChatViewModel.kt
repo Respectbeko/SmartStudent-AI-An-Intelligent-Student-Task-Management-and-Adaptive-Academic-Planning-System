@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 enum class Delivery { SENDING, SENT, FAILED }
 
@@ -43,8 +44,12 @@ sealed interface ChatEntry {
         override val key: String get() = "out-$localId"
     }
 
-    data class Reply(val reply: AssistantReply) : ChatEntry {
-        override val key: String get() = "reply-${reply.id}"
+    /**
+     * [localId] is assigned by the app, so [key] stays unique even if the backend repeats a message id
+     * (e.g. ids numbered per conversation). The key also identifies the reply's proposal review and outcome.
+     */
+    data class Reply(val localId: Long, val reply: AssistantReply) : ChatEntry {
+        override val key: String get() = "reply-$localId"
     }
 }
 
@@ -57,7 +62,7 @@ data class ChatUiState(
     val error: UserMessage? = null,
     /** The proposals the student is reviewing, if any. */
     val review: ProposalReview? = null,
-    /** Reply id to what happened to its proposals. */
+    /** Reply [ChatEntry.key] to what happened to its proposals. */
     val proposalOutcomes: Map<String, ProposalOutcome> = emptyMap(),
 ) {
     /** Counted on the trimmed text, because that's what is sent. */
@@ -76,6 +81,7 @@ data class ChatUiState(
 class ChatViewModel(
     private val repository: ChatRepository,
     private val taskRepository: TaskRepository,
+    private val newMessageId: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ChatUiState())
@@ -83,6 +89,9 @@ class ChatViewModel(
 
     private var nextId = 0L
     private var conversationId: String? = null
+
+    /** Outgoing localId to the client message id sent with it; Retry reuses it so the backend can spot a repeat. */
+    private val clientMessageIds = mutableMapOf<Long, String>()
 
     /** Closed reviews of other replies, so switching between replies keeps each one's edits. */
     private val parkedReviews = mutableMapOf<String, ProposalReview>()
@@ -113,14 +122,29 @@ class ChatViewModel(
     private fun deliver(message: ChatEntry.Outgoing) {
         setDelivery(message.localId, Delivery.SENDING)
         _uiState.update { it.copy(isSending = true, error = null) }
+        val sentIn = conversationId
+        val clientMessageId = clientMessageIds.getOrPut(message.localId, newMessageId)
         viewModelScope.launch {
             try {
-                val reply = repository.send(message.text, conversationId)
-                conversationId = reply.conversationId
+                val reply = repository.send(message.text, sentIn, clientMessageId)
+                // A message sent within a conversation stays in it. Only a message that started one adopts the
+                // reply's id: a retry can get back a stored reply from an older conversation (its first attempt
+                // timed out after the backend had started one), which mustn't pull the chat away from the current one.
+                if (sentIn == null) conversationId = reply.conversationId
                 setDelivery(message.localId, Delivery.SENT)
-                _uiState.update { it.copy(entries = it.entries + ChatEntry.Reply(reply), isSending = false) }
+                _uiState.update { it.copy(entries = it.entries + ChatEntry.Reply(nextId++, reply), isSending = false) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: AppException.NotFound) {
+                // The backend doesn't know the conversation (expired or deleted; not in the contract yet). Forget it,
+                // so Retry or the next message starts a new conversation instead of failing the same way forever.
+                if (sentIn != null && conversationId == sentIn) conversationId = null
+                // The backend didn't take this attempt, so Retry is a new message (possibly in a new conversation).
+                clientMessageIds.remove(message.localId)
+                setDelivery(message.localId, Delivery.FAILED)
+                // Without a conversation, a 404 can only mean the chat endpoint itself is missing.
+                val error = if (sentIn != null) UserMessage.ConversationEnded else UserMessage.ServiceUnavailable
+                _uiState.update { it.copy(isSending = false, error = error) }
             } catch (e: Exception) {
                 setDelivery(message.localId, Delivery.FAILED)
                 _uiState.update { it.copy(isSending = false, error = e.toUserMessage()) }
@@ -128,21 +152,21 @@ class ChatViewModel(
         }
     }
 
-    /** Opens the review sheet for a reply's proposals, keeping earlier edits if it was open before. */
-    fun openReview(replyId: String) {
+    /** Opens the review sheet for the proposals of the reply with [ChatEntry.key] [replyKey], keeping earlier edits. */
+    fun openReview(replyKey: String) {
         val state = _uiState.value
-        if (replyId in state.proposalOutcomes) return
+        if (replyKey in state.proposalOutcomes) return
         val current = state.review
-        if (current != null && current.replyId == replyId) {
+        if (current != null && current.replyKey == replyKey) {
             _uiState.update { it.copy(review = current.copy(isOpen = true, editing = null)) }
             return
         }
         if (current?.isConfirming == true) return
-        val reply = state.entries.filterIsInstance<ChatEntry.Reply>().firstOrNull { it.reply.id == replyId }?.reply ?: return
+        val reply = state.entries.filterIsInstance<ChatEntry.Reply>().firstOrNull { it.key == replyKey }?.reply ?: return
         if (reply.proposedTasks.isEmpty()) return
-        val next = parkedReviews.remove(replyId)?.copy(isOpen = true, editing = null)
-            ?: ProposalReview(replyId, reply.proposedTasks.map(::ProposalItem))
-        if (current != null) parkedReviews[current.replyId] = current.copy(isOpen = false, editing = null)
+        val next = parkedReviews.remove(replyKey)?.copy(isOpen = true, editing = null)
+            ?: ProposalReview(replyKey, reply.proposedTasks.map(::ProposalItem))
+        if (current != null) parkedReviews[current.replyKey] = current.copy(isOpen = false, editing = null)
         _uiState.update { it.copy(review = next) }
     }
 
@@ -168,7 +192,7 @@ class ChatViewModel(
             try {
                 taskRepository.confirmProposals(accepted)
                 _uiState.update {
-                    it.copy(review = null, proposalOutcomes = it.proposalOutcomes + (review.replyId to ProposalOutcome.Added(accepted.size)))
+                    it.copy(review = null, proposalOutcomes = it.proposalOutcomes + (review.replyKey to ProposalOutcome.Added(accepted.size)))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -176,7 +200,7 @@ class ChatViewModel(
                 _uiState.update {
                     it.copy(
                         review = it.review?.copy(isConfirming = false, expired = true, error = e.toUserMessage()),
-                        proposalOutcomes = it.proposalOutcomes + (review.replyId to ProposalOutcome.Expired),
+                        proposalOutcomes = it.proposalOutcomes + (review.replyKey to ProposalOutcome.Expired),
                     )
                 }
             } catch (e: Exception) {

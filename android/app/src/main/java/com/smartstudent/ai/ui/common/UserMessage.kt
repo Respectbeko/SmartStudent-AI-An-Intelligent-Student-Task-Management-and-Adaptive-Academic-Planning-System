@@ -20,6 +20,9 @@ sealed interface UserMessage {
     data object InvalidCredentials : UserMessage
     data object EmailTaken : UserMessage
     data object SessionExpired : UserMessage
+
+    /** The backend no longer knows the chat's conversation; the next send starts a new one. */
+    data object ConversationEnded : UserMessage
 }
 
 fun Throwable.toUserMessage(): UserMessage = when (this) {
@@ -45,4 +48,5 @@ fun UserMessage.asString(): String = when (this) {
     UserMessage.InvalidCredentials -> stringResource(R.string.error_invalid_credentials)
     UserMessage.EmailTaken -> stringResource(R.string.error_email_taken)
     UserMessage.SessionExpired -> stringResource(R.string.error_session_expired)
+    UserMessage.ConversationEnded -> stringResource(R.string.error_conversation_ended)
 }
