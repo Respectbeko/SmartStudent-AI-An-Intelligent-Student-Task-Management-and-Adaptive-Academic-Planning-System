@@ -423,3 +423,31 @@ def test_ai_dates_out_of_range_become_no_deadline(
 def test_null_proposals_mean_none_found(api: TestClient, ada: dict[str, str], fake_ai: FakeAIService) -> None:
     fake_ai.answer = {"proposals": None, "warnings": None}
     assert extract(api, ada) == {"proposed_tasks": [], "warnings": []}
+
+
+def test_no_database_connection_is_held_while_the_ai_works(
+    api: TestClient, ada: dict[str, str], fake_ai: FakeAIService, engine: Engine
+) -> None:
+    from sqlalchemy import event
+
+    checked_out = 0
+
+    def on_checkout(*_args: Any) -> None:
+        nonlocal checked_out
+        checked_out += 1
+
+    def on_checkin(*_args: Any) -> None:
+        nonlocal checked_out
+        checked_out -= 1
+
+    seen: list[int] = []
+    event.listen(engine, "checkout", on_checkout)
+    event.listen(engine, "checkin", on_checkin)
+    fake_ai.on_request = lambda: seen.append(checked_out)
+    try:
+        fake_ai.answer = {"proposals": [QUIZ]}
+        extract(api, ada)
+    finally:
+        event.remove(engine, "checkout", on_checkout)
+        event.remove(engine, "checkin", on_checkin)
+    assert seen == [0]

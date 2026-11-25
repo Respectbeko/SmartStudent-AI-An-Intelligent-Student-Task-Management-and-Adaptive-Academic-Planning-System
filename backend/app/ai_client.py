@@ -19,6 +19,7 @@ which the routers return as `503` with a student-readable `detail`.
 
 import logging
 import re
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -232,8 +233,10 @@ class AIClient:
         timeout: float,
         transport: httpx2.BaseTransport | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        max_concurrent_calls: int = 8,
     ) -> None:
         self._base_url = base_url.rstrip("/")
+        self._slots = threading.BoundedSemaphore(max_concurrent_calls)
         self._api_key = api_key
         self._timeout = timeout
         self._transport = transport
@@ -241,9 +244,22 @@ class AIClient:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "AIClient":
-        return cls(settings.AI_SERVICE_URL, settings.INTERNAL_API_KEY, settings.AI_TIMEOUT_SECONDS)
+        return cls(
+            settings.AI_SERVICE_URL,
+            settings.INTERNAL_API_KEY,
+            settings.AI_TIMEOUT_SECONDS,
+            max_concurrent_calls=settings.AI_MAX_CONCURRENT_CALLS,
+        )
 
     def _post(self, path: str, body: dict[str, Any]) -> Any:
+        if not self._slots.acquire(blocking=False):
+            raise AIServiceError("too many calls at once")
+        try:
+            return self._send(path, body)
+        finally:
+            self._slots.release()
+
+    def _send(self, path: str, body: dict[str, Any]) -> Any:
         try:
             with httpx2.Client(transport=self._transport, timeout=self._timeout) as client:
                 response = client.post(

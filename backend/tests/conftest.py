@@ -10,7 +10,7 @@ That database is emptied by the tests; never point it at real data.
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
@@ -94,9 +94,13 @@ class FakeAIService:
         self.raw: bytes | None = None
         self.error: Exception | None = None
         self.requests: list[httpx2.Request] = []
+        # Runs at the moment a request arrives (e.g. to inspect the database).
+        self.on_request: Callable[[], None] | None = None
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
+        if self.on_request is not None:
+            self.on_request()
         if self.error is not None:
             raise self.error
         if self.raw is not None:

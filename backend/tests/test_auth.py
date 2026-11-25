@@ -155,3 +155,12 @@ def test_create_access_token_uses_the_given_settings(settings) -> None:  # type:
     student_id = uuid.uuid4()
     claims = jwt.decode(create_access_token(student_id, settings), TEST_SECRET, algorithms=["HS256"])
     assert claims["sub"] == str(student_id)
+
+
+def test_login_accepts_every_spelling_registration_accepts(api: TestClient) -> None:
+    # Registration stores the normalized address (a punycode domain becomes
+    # Unicode); login must normalize the same way.
+    api.post(REGISTER, json={"email": "ada@xn--ni-wka.edu", "password": PASSWORD, "full_name": "Ada"})
+    for spelling in ("ada@xn--ni-wka.edu", "Ada@\u00dcNI.edu", "ada@\u00fcni.edu"):
+        response = api.post(LOGIN, json={"email": spelling, "password": PASSWORD})
+        assert response.status_code == 200, ascii(spelling)

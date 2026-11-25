@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # How long the backend waits for the AI service. Below the app's 90 s, so
     # the student gets the backend's 503 instead of a client timeout.
     AI_TIMEOUT_SECONDS: float = Field(default=75, gt=0, le=85)
+    # AI calls running at once. Each one holds a worker thread for up to
+    # AI_TIMEOUT_SECONDS; more get an immediate 503, so a hanging AI service
+    # can't block sign-in and tasks for everyone.
+    AI_MAX_CONCURRENT_CALLS: int = Field(default=8, ge=1, le=32)
     # Agreed limits: 10 MB per uploaded file, proposals expire after 24 h.
     MAX_FILE_SIZE_BYTES: int = Field(default=10 * 1024 * 1024, gt=0)
     PROPOSAL_TTL_HOURS: int = Field(default=24, gt=0)

@@ -169,6 +169,9 @@ def extract_tasks(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=DOCUMENTS_NOT_AVAILABLE)
 
     assert payload.text is not None  # TaskExtractRequest: exactly one of the two
+    # End the read transaction (from the token check) so no database
+    # connection is held while the AI works, which can take over a minute.
+    db.commit()
     try:
         extraction = ai.extract_tasks(student_id=student.id, text=payload.text, zone=zone)
     except AIServiceError as error:
