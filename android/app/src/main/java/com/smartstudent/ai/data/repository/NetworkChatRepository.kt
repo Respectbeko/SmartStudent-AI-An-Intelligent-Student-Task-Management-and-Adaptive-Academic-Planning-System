@@ -12,7 +12,7 @@ import kotlinx.serialization.json.Json
 import java.time.ZoneId
 
 /**
- * Chat through Person J's backend (`chat/messages`, contract v0.3.1), which relays to the AI layer.
+ * Chat through the backend (`chat/messages`, contract v0.4), which relays to the AI layer.
  * Every failure is an [AppException]: `503` (the AI didn't answer in time) is [AppException.ServiceUnavailable],
  * and a `422` (e.g. a message the backend finds too long) is [AppException.Server] with the backend's text.
  *

@@ -145,6 +145,34 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `a retried reply from an older conversation doesn't switch the chat away from the current one`() = runTest {
+        // A's first attempt times out after the backend started conversation cX. B then starts cY. Retrying A gets
+        // A's stored reply back, which still says cX.
+        var timeOut = true
+        val repository = RecordingRepository { text, _ ->
+            when {
+                text == "A" && timeOut -> throw AppException.Network()
+                text == "A" -> AssistantReply(conversationId = "cX", id = "mA", text = "Stored reply to A")
+                text == "B" -> AssistantReply(conversationId = "cY", id = "mB", text = "Reply to B")
+                else -> AssistantReply(conversationId = "cY", id = "mC", text = "Reply to C")
+            }
+        }
+        val viewModel = ChatViewModel(repository)
+        viewModel.onInputChange("A")
+        viewModel.send()
+        val failed = viewModel.uiState.value.outgoing.single()
+        viewModel.onInputChange("B")
+        viewModel.send()
+
+        timeOut = false
+        viewModel.retry(failed.localId)
+        viewModel.onInputChange("C")
+        viewModel.send()
+
+        assertEquals(listOf("A" to null, "B" to null, "A" to "cY", "C" to "cY"), repository.calls)
+    }
+
+    @Test
     fun `a 404 on a new conversation means the chat endpoint is missing`() = runTest {
         val viewModel = ChatViewModel(RecordingRepository { _, _ -> throw AppException.NotFound() })
         viewModel.onInputChange("Hello")

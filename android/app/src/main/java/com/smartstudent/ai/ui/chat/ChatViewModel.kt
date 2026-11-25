@@ -127,7 +127,10 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 val reply = repository.send(message.text, sentIn, clientMessageId)
-                conversationId = reply.conversationId
+                // A message sent within a conversation stays in it. Only a message that started one adopts the
+                // reply's id: a retry can get back a stored reply from an older conversation (its first attempt
+                // timed out after the backend had started one), which mustn't pull the chat away from the current one.
+                if (sentIn == null) conversationId = reply.conversationId
                 setDelivery(message.localId, Delivery.SENT)
                 _uiState.update { it.copy(entries = it.entries + ChatEntry.Reply(nextId++, reply), isSending = false) }
             } catch (e: CancellationException) {
