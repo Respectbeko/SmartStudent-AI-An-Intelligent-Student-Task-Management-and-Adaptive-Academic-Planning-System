@@ -1,13 +1,11 @@
-fastapi==0.115.0
-uvicorn[standard]==0.30.6
-sqlalchemy==2.0.35
-psycopg2-binary==2.9.9
-pydantic[email]==2.9.2
-pydantic-settings==2.5.2
-python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
-bcrypt==4.0.1
-python-multipart==0.0.12
-mcp==1.1.2
-pytest==8.3.3
-httpx==0.27.2
+# Runtime dependencies. Python 3.11 or later.
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+email-validator==2.4.0
+sqlalchemy==2.1.9
+alembic==1.20.1
+psycopg[binary]==3.3.9
+# IANA time zone data for zoneinfo (Windows has none built in).
+tzdata==2026.6
