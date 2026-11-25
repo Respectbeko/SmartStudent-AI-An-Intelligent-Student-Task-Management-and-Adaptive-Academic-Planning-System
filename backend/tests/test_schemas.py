@@ -72,7 +72,7 @@ def test_user_out_has_exactly_the_contract_fields() -> None:
 def test_task_create_defaults() -> None:
     task = TaskCreate.model_validate({"title": "  Essay  "})
 
-    assert task.estimated_minutes == 60
+    assert task.estimated_minutes is None  # contract v0.5: no default of 60
 
     assert task.title == "Essay"
     assert task.priority is TaskPriority.MEDIUM
@@ -202,7 +202,7 @@ def test_login_accepts_any_password_so_a_wrong_one_gets_401_not_422() -> None:
     assert len(StudentLogin.model_validate({"email": "ada@uni.edu", "password": "p" * 200}).password) == 200
 
 
-@pytest.mark.parametrize("minutes", [4, 1441])
+@pytest.mark.parametrize("minutes", [14, 1441])
 def test_estimated_minutes_range(minutes: int) -> None:
     with pytest.raises(ValidationError):
         TaskCreate.model_validate({"title": "Essay", "estimated_minutes": minutes})

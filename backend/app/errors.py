@@ -36,10 +36,18 @@ FIELD_LABELS = {
     "document_id": "Document",
     "text": "Text",
     "estimated_minutes": "Estimated time",
+    "start_date": "Start date",
+    "end_date": "End date",
+    "daily_study_minutes": "Daily study time",
+    "task_ids": "Tasks",
+    "slots": "Free times",
+    "day": "Day",
+    "start_time": "Start time",
+    "end_time": "End time",
 }
 
 # Fields that hold lists; their length errors count items, not characters.
-_LIST_FIELDS = {"tasks", "document_ids"}
+_LIST_FIELDS = {"tasks", "document_ids", "task_ids", "slots"}
 
 _VALUE_ERROR_PREFIX = "Value error, "
 
@@ -78,6 +86,11 @@ def student_message(error: dict[str, Any]) -> str:
         return f"{label} must have at least {_plural(minimum, unit)}."
     if kind in ("string_too_long", "too_long"):
         return f"{label} can have at most {_plural(ctx.get('max_length', 0), unit)}."
+    if kind in ("greater_than_equal", "less_than_equal"):
+        suffix = " minutes" if field is not None and field.endswith("_minutes") else ""
+        if kind == "greater_than_equal":
+            return f"{label} must be at least {ctx.get('ge')}{suffix}."
+        return f"{label} can be at most {ctx.get('le')}{suffix}."
     if kind == "enum":
         return f"{label} must be one of {ctx.get('expected', 'the allowed values')}."
     if kind == "timezone_aware":

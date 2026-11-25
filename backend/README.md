@@ -1,8 +1,8 @@
 # SmartStudent AI backend
 
-FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (Draft v0.4).
+FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (v0.4; the Sprint 3 parts follow the v0.5 draft and its "Backend decisions (v0.5)").
 
-**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, chat, and the MCP server for the AI service.
+**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, chat, and the MCP server for the AI service. **Sprint 3** adds study plans (generated in a job, confirmed by the student), jobs, the student's weekly free times, the optional `estimated_minutes` on tasks, and the read-only MCP tool `get_availability`.
 
 ## Endpoints (under `/api/v1`)
 
@@ -19,6 +19,13 @@ FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the An
 | POST | `chat/messages` | `{"message", "conversation_id"?, "document_ids"?, "client_message_id"?}` → the AI service → `200 {"conversation_id", "reply"}`. `404` unknown, malformed, another student's or expired conversation (7 days without a message) · `409` another message of the conversation is being answered · `422` message blank or over 2000 characters · `503` the AI failed (nothing is saved). A repeated `client_message_id` gets the stored reply without a new AI call. |
 | GET | `chat/conversations/{id}/messages` | The conversation oldest first, each reply with its proposed tasks. `404` as above. |
 | POST | `tasks/proposals/confirm` | The student's edited fields, all or nothing: `404` unknown or not theirs, `409` already added, `410` expired. `201` with the tasks in request order. |
+| GET / PUT | `availability` | The weekly free times `{"slots": [{"day", "start_time", "end_time"}]}` in local `HH:MM`, Monday first. PUT replaces all of them · `422` bad time, end not after start, under 15 minutes, overlap, more than 6 a day. |
+| POST | `study-plans/generate` | `{"start_date", "end_date", "daily_study_minutes"?, "task_ids"?}` → `202` Job (`study_plan_generation`). `422` start before today (in `X-Timezone`), end before start, over 14 days, daily minutes not 30–720, `task_ids` empty, over 100, unknown, another student's or done, or no open tasks at all. Never `503`: without the AI the backend plans alone. |
+| GET | `jobs/{id}` | `200` Job (`queued`, `running`, `succeeded` or `failed`); on success `result_id` is the plan. `404` unknown, another student's, or 24 h after it finished. A job queued or running for over 10 minutes is reported as failed. |
+| GET | `study-plans/{id}` | `200` StudyPlan · `404` unknown or another student's · `410` a proposed plan older than 24 h. |
+| GET | `study-plans/current` | The confirmed plan · `404` if there is none (never a proposed plan). |
+| POST | `study-plans/{id}/confirm` | `200` confirmed plan; it replaces (deletes) the previous confirmed plan · `404` · `409` already confirmed · `410` expired. |
+| DELETE | `study-plans/{id}` | `204` discards a proposed plan (also an expired one) · `404` · `409` for the confirmed plan. |
 
 Every endpoint except `health`, `auth/register` and `auth/login` needs `Authorization: Bearer <token>`; a missing, invalid or expired token (or one of a deleted account) is `401`, never `403`.
 
@@ -34,8 +41,9 @@ The AI service's MCP client reads the student's tasks over MCP streamable HTTP a
 |---|---|
 | `list_tasks(status?, course?, limit?)` | The student's tasks in the REST `Task` shape, soonest deadline first, plus `total`. |
 | `get_task(task_id)` | One of the student's tasks. Another student's or an unknown id is the same tool error. |
+| `get_availability()` | Sprint 3: the student's weekly free times in local `HH:MM`, plus `uses_default` and the default day (09:00–21:00) used when there are none. |
 
-Both are read only. There are no tools that create, change or delete anything: new tasks come back as proposals in the AI service's answer (`extract-tasks`, later `chat`), which the backend stores and the student confirms in the app; changes and deletes are only suggested in the reply text.
+All are read only. There are no tools that create, change or delete anything: new tasks come back as proposals in the AI service's answer (`extract-tasks`, later `chat`), which the backend stores and the student confirms in the app; changes and deletes are only suggested in the reply text.
 
 Headers, set by the AI service's code from the backend's request, never by the model:
 
@@ -47,6 +55,18 @@ No tool takes a `student_id` argument, so a prompt injection can't make the mode
 ### Chat
 
 `chat/messages` calls `POST {AI_SERVICE_URL}/internal/v1/chat` with `{"student_id", "conversation_id", "message", "history", "document_ids", "timezone", "current_time_utc"}` and reads `{"content", "proposals", "citations", "warnings"}` (agreed on issue #9). Both AI calls also send `X-Student-ID` and `X-Timezone`, which the AI service passes on to the MCP tools. `history` is the conversation's last `CHAT_HISTORY_MESSAGES` (10) messages, oldest first; the AI service stores nothing. Proposals are checked like `extract-tasks` and stored for 24 h, linked to the reply. Citations stay `[]` until documents exist (Sprint 4), and warnings are only logged. A reply without text and without proposals gets a fallback text. The student's message and the reply are stored together, only after the AI answered.
+
+### Study plans (the backend schedules, the AI advises)
+
+Decided for contract v0.5 ("Backend decisions (v0.5)", decision 7). `study-plans/generate` checks the request, stores a queued job and answers `202`; the job runs right after the response (a FastAPI background task, `app/study_planning.py`):
+
+1. It loads the open tasks (all, or the chosen ones still open) and the free times, then closes the transaction.
+2. It asks the AI service for advice: `POST {AI_SERVICE_URL}/internal/v1/plan-advice` with `{"student_id", "timezone", "current_time_utc", "start_date", "end_date", "daily_study_minutes", "free_times", "tasks": [Task fields]}`, waiting at most `AI_PLAN_ADVICE_TIMEOUT_SECONDS` (60). It reads `{"summary", "tasks": [{"task_id", "minutes", "rationale"}]}`, in the suggested order. **This interface is proposed to Person Z on issue #9 (section D) and not agreed yet.** Unknown or repeated ids are dropped, minutes are clamped to 15–1440, texts are cut.
+3. `app/planner.py` places the sessions and alone enforces the rules: at most 90 minutes with a 15-minute break after each, no overlaps, only in the free times (local times converted per date, so daylight saving changes keep 09:00 at 09:00; without free times 09:00–21:00), never in the past, within the daily limit, ending before the deadline. The needed time is the student's `estimated_minutes`, else the AI's minutes, else 180/120/60 for high/medium/low priority, rounded up to 15 minutes. The default order is earliest deadline first, then priority; the AI's order is used only if it leaves no more time of tasks with a deadline unplanned. What doesn't fit goes to `unscheduled` with a reason such as "Needs about 6 h, but only 2 h fit before the deadline."
+4. If the AI is down, slow or answers nothing usable, the plan is made the same way without it, and its `summary` says so. The job still succeeds.
+5. The plan is saved as `proposed` for 24 h (`PROPOSAL_TTL_HOURS`); nothing changes until the student confirms it.
+
+Sessions keep the task's id and title even if the task is deleted later (no foreign key), as the contract allows. A database index keeps at most one confirmed plan per student.
 
 ## Setup
 
@@ -93,14 +113,19 @@ backend/
   app/
     main.py        create_app(): the FastAPI app, routers under /api/v1
     routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm), chat.py (chat),
+                   availability.py (free times), study_plans.py (study plans, jobs),
                    mcp_server.py (MCP tools for the AI service, /internal/v1/mcp)
+    study_planning.py  the study_plan_generation job (advice, scheduling, saving)
+    planner.py     the scheduler: pure functions that enforce the plan rules
+    clock.py       the current time (replaceable in tests)
     security.py    Argon2 passwords, JWT access tokens, get_current_student
-    ai_client.py   the AI service client (extract-tasks) and its answer checks
+    ai_client.py   the AI service client (extract-tasks, chat, plan-advice) and its answer checks
     config.py      Settings from the environment / .env
     errors.py      422 bodies with messages for students
     database.py    engine, sessions (get_db), Base, UTCDateTime
-    models.py      Student, Task, ProposedTask, Conversation, ChatMessage, Availability, Document and the enums
-    schemas/       request and response bodies (user, task, proposal, chat)
+    models.py      Student, Task, ProposedTask, Conversation, ChatMessage, Availability, StudyPlan,
+                   StudySession, UnscheduledTask, Job, Document and the enums
+    schemas/       request and response bodies (user, task, proposal, chat, availability, study_plan)
     deadlines.py   date-only deadlines and PATCH rules (pure functions)
     timezones.py   X-Timezone header → ZoneInfo (RequestZone dependency)
   migrations/      Alembic; one file per schema change
@@ -112,13 +137,13 @@ backend/
 - **Enums** are lower-case, exactly as in the contract: status `todo | in_progress | done`, priority `low | medium | high`, category `assignment | exam | project | quiz | presentation | other`. They're stored as text with a CHECK constraint, not as PostgreSQL ENUM types, so adding a value is a simple migration.
 - **Timestamps** are always time-zone-aware UTC and are serialized with `Z`. A naive `datetime` is refused when it's saved, and a request timestamp without an offset is a `422`.
 - **Deadlines** (contract section "Deadlines"): a deadline has a date and time, a date only, or none. For a date-only deadline, `due_date` is the source of truth, and `due_at` is 23:59 that day in the request's `X-Timezone` (never the server's zone). The database rejects any other combination (`ck_*_deadline_shape`). `app/deadlines.py` has the create and PATCH rules. A PATCH that sends a new `due_at` for a date-only task uses it; it never silently keeps the stored day.
-- **PATCH**: only the fields that are sent change, and `null` clears `description`, `course`, `due_at` and `due_date` (`TaskUpdate.changes()`). `null` for any other field is a `422`.
+- **PATCH**: only the fields that are sent change, and `null` clears `description`, `course`, `due_at`, `due_date` and `estimated_minutes` (`TaskUpdate.changes()`). `null` for any other field is a `422`.
 - **X-Timezone**: a missing or unknown zone falls back to UTC.
 - **Emails** are stored lower-cased and are unique. Passwords are 8–128 characters and are never trimmed. Names are 2–100 characters.
 - **Students only see their own data**: every table has a `student_id`, and deleting a student deletes their rows. The API calls the account "User" (`users/me`), but the internal names (`Student`, `student_id`) never appear in the JSON.
 - **Proposals** (`proposed_tasks`) record `expires_at`, plus `confirmed_at` once they're confirmed, so each one can be confirmed only once. `proposal.is_confirmed` works in Python and in queries.
-- **Tasks** have `estimated_minutes` (5–1440, default 60) for the study planner. It's an extra JSON field that isn't in the contract yet; the app ignores it.
-- **Availability** (`availabilities`): weekly slots, `day_of_week` 0 (Monday) to 6, with `"HH:MM"` start and end times in UTC. The database checks the ranges.
+- **Tasks** have an optional `estimated_minutes` (`null` or 15–1440, contract v0.5) for the study planner. There is no default: without it the planner estimates from the priority. The migration set the old default of 60 to `null`.
+- **Availability** (`availabilities`): weekly slots, `day_of_week` 0 (Monday) to 6 (the API uses `monday`…`sunday`), with local `"HH:MM"` `start_time` and `end_time` as sent. The database checks the ranges.
 - **Documents** (`documents`): `content_type` is the MIME type, `status` is `processing | ready | failed` (contract values), and there are `page_count` and `error_message`. `file_path` stays server-side.
 - **Errors**: `422` keeps FastAPI's `{"detail": [{"loc", "msg", "type"}]}` shape, because the app joins the `msg` values and shows them. `app/errors.py` writes each `msg` for a student (for example "Password must have at least 8 characters.") and leaves out `input`, so a rejected password is never echoed back. Write `HTTPException` details for students too.
 - **Sign-in** accepts any password up to 1024 characters, so a wrong one always gets `401` ("Wrong email or password" in the app), never a `422`.

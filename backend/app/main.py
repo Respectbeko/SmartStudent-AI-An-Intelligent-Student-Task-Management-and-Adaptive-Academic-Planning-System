@@ -14,17 +14,20 @@ from fastapi import APIRouter, FastAPI
 from sqlalchemy.orm import Session
 
 from app.ai_client import AIClient
+from app.clock import Clock, system_clock
 from app.config import Settings, get_settings
 from app.database import get_session_factory
 from app.errors import install_error_handlers
-from app.routers import auth, chat, tasks
+from app.routers import auth, availability, chat, study_plans, tasks
 from app.routers.mcp_server import create_mcp_app, create_mcp_server
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
-def create_app(settings: Settings | None = None, *, ai_client: AIClient | None = None) -> FastAPI:
-    """`ai_client` replaces the real AI service client (tests)."""
+def create_app(
+    settings: Settings | None = None, *, ai_client: AIClient | None = None, clock: Clock | None = None
+) -> FastAPI:
+    """`ai_client` replaces the real AI service client, `clock` the current time (tests)."""
     settings = settings or get_settings()
     prefix = settings.API_V1_PREFIX
     docs_enabled = settings.ENVIRONMENT != "production"
@@ -54,6 +57,9 @@ def create_app(settings: Settings | None = None, *, ai_client: AIClient | None =
     app.state.settings = settings
     app.state.ai_client = ai_client or AIClient.from_settings(settings)
     app.state.session_factory = None  # None: the configured database
+    # Sessions outside a request: the MCP tools and background jobs.
+    app.state.open_session = open_session
+    app.state.clock = clock or system_clock
     install_error_handlers(app)
 
     api = APIRouter(prefix=prefix)
@@ -67,6 +73,9 @@ def create_app(settings: Settings | None = None, *, ai_client: AIClient | None =
     api.include_router(auth.users_router)
     api.include_router(tasks.router)
     api.include_router(chat.router)
+    api.include_router(availability.router)
+    api.include_router(study_plans.router)
+    api.include_router(study_plans.jobs_router)
     app.include_router(api)
     # Backend ⇄ AI service only (internal key), not part of the app's API.
     app.mount("/internal/v1", mcp_app)

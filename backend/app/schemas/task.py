@@ -5,11 +5,18 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.deadlines import ONLY_DATE_ONLY_HAS_A_DUE_DATE
-from app.models import ESTIMATED_MINUTES_DEFAULT, TaskCategory, TaskPriority, TaskStatus
+from app.models import (
+    ESTIMATED_MINUTES_MAX,
+    ESTIMATED_MINUTES_MIN,
+    TaskCategory,
+    TaskPriority,
+    TaskStatus,
+)
 from app.schemas.common import Course, Description, IsoDate, IsoDateTime, Title, reject_nulls
 
 
-EstimatedMinutes = Annotated[int, Field(ge=5, le=1440)]
+# Contract v0.5: optional; null means not estimated (the planner uses the priority).
+EstimatedMinutes = Annotated[int, Field(ge=ESTIMATED_MINUTES_MIN, le=ESTIMATED_MINUTES_MAX)]
 
 
 class TaskFields(BaseModel):
@@ -36,14 +43,13 @@ class TaskCreate(TaskFields):
     """POST tasks. Only title is required; status always starts as todo."""
 
     category: TaskCategory = TaskCategory.OTHER
-    # For the study planner; not in the contract yet, so the app doesn't send it.
-    estimated_minutes: EstimatedMinutes = ESTIMATED_MINUTES_DEFAULT
+    estimated_minutes: EstimatedMinutes | None = None
 
 
 class TaskUpdate(BaseModel):
     """PATCH tasks/{id}: only the fields that are sent change.
 
-    `null` clears description, course, due_at and due_date. The deadline fields
+    `null` clears description, course, due_at, due_date and estimated_minutes. The deadline fields
     are combined with the stored deadline by `app.deadlines.apply_deadline_patch`.
     """
 
@@ -63,7 +69,7 @@ class TaskUpdate(BaseModel):
         reject_nulls(
             self.__dict__,
             self.model_fields_set,
-            ("title", "due_date_only", "priority", "status", "category", "estimated_minutes"),
+            ("title", "due_date_only", "priority", "status", "category"),
         )
         return self
 
@@ -87,6 +93,6 @@ class TaskResponse(BaseModel):
     priority: TaskPriority
     status: TaskStatus
     category: TaskCategory
-    estimated_minutes: int
+    estimated_minutes: int | None
     created_at: datetime
     updated_at: datetime

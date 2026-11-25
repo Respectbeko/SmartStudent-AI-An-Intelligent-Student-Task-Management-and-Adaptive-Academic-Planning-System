@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     # a message (then 404), and the AI sees this many earlier messages.
     CHAT_CONVERSATION_TTL_DAYS: int = Field(default=7, gt=0)
     CHAT_HISTORY_MESSAGES: int = Field(default=10, ge=0, le=50)
+    # Study plans (contract v0.5): the backend waits this long for the AI's
+    # advice, then plans without it. The plan runs in a job, so the app's 90 s
+    # limit doesn't apply.
+    AI_PLAN_ADVICE_TIMEOUT_SECONDS: float = Field(default=60, gt=0, le=240)
+    # Jobs (contract v0.4): finished jobs are kept this long, then 404. A job
+    # still queued or running after JOB_STALE_MINUTES (e.g. the server was
+    # restarted while it ran) is reported as failed.
+    JOB_TTL_HOURS: int = Field(default=24, gt=0)
+    JOB_STALE_MINUTES: int = Field(default=10, gt=0)
 
     @field_validator("SECRET_KEY", "INTERNAL_API_KEY")
     @classmethod

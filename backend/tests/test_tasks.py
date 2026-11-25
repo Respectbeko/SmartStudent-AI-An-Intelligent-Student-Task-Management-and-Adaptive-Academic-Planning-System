@@ -285,3 +285,30 @@ def test_dates_out_of_range_are_422_not_500(
     response = api.patch(f"{TASKS}/{task['id']}", json=fields, headers=headers)
     assert response.status_code == 422
     assert api.get(f"{TASKS}/{task['id']}", headers=ada).json() == task
+
+
+# --- estimated_minutes (contract v0.5) ---------------------------------------------
+
+
+def test_estimated_minutes_is_optional_and_can_be_cleared(api: TestClient, ada: dict[str, str]) -> None:
+    assert create(api, ada)["estimated_minutes"] is None  # no default of 60
+
+    task = create(api, ada, estimated_minutes=90)
+    assert task["estimated_minutes"] == 90
+
+    url = f"{TASKS}/{task['id']}"
+    assert api.patch(url, json={"title": "Renamed"}, headers=ada).json()["estimated_minutes"] == 90
+    assert api.patch(url, json={"estimated_minutes": 45}, headers=ada).json()["estimated_minutes"] == 45
+    assert api.patch(url, json={"estimated_minutes": None}, headers=ada).json()["estimated_minutes"] is None
+
+
+@pytest.mark.parametrize(
+    ("minutes", "message"),
+    [(14, "Estimated time must be at least 15 minutes."), (1441, "Estimated time can be at most 1440 minutes.")],
+)
+def test_estimated_minutes_outside_15_to_1440_is_422(
+    api: TestClient, ada: dict[str, str], minutes: int, message: str
+) -> None:
+    response = api.post(TASKS, json={"title": "Essay", "estimated_minutes": minutes}, headers=ada)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["msg"] == message

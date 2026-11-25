@@ -9,8 +9,12 @@ from app.models import (
     Availability,
     Document,
     DocumentStatus,
+    Job,
     ProposedTask,
     Student,
+    StudyPlan,
+    StudyPlanStatus,
+    StudySession,
     Task,
     TaskCategory,
     TaskPriority,
@@ -176,23 +180,29 @@ def test_is_confirmed_works_in_python_and_in_queries(db: Session) -> None:
     assert done_one.confirmed_at == first
 
 
-def test_estimated_minutes_default_and_range(db: Session) -> None:
+def test_estimated_minutes_is_optional_and_in_range(db: Session) -> None:
+    # Contract v0.5: null (the planner estimates from the priority) or 15–1440.
     student = make_student(db)
-    db.add(Task(student_id=student.id, title="Essay"))
+    db.add_all([
+        Task(student_id=student.id, title="Essay"),
+        Task(student_id=student.id, title="Lab", estimated_minutes=15),
+    ])
     db.commit()
-    assert db.scalars(select(Task.estimated_minutes)).one() == 60
+    assert sorted(db.scalars(select(Task.estimated_minutes)).all(), key=str) == [15, None]
 
-    db.add(Task(student_id=student.id, title="Too long", estimated_minutes=2000))
-    with pytest.raises(IntegrityError):
-        db.commit()
+    for minutes in (14, 1441):
+        db.add(Task(student_id=student.id, title="Out of range", estimated_minutes=minutes))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
 
 
 def test_an_availability_slot(db: Session) -> None:
     student = make_student(db)
-    db.add(Availability(student_id=student.id, day_of_week=0, start_time_utc="09:00", end_time_utc="11:30"))
+    db.add(Availability(student_id=student.id, day_of_week=0, start_time="09:00", end_time="11:30"))
     db.commit()
 
-    assert db.scalars(select(Availability)).one().end_time_utc == "11:30"
+    assert db.scalars(select(Availability)).one().end_time == "11:30"
 
 
 @pytest.mark.parametrize(
@@ -201,7 +211,7 @@ def test_an_availability_slot(db: Session) -> None:
 )
 def test_impossible_availability_slots_are_refused(db: Session, day: int, start: str, end: str) -> None:
     student = make_student(db)
-    db.add(Availability(student_id=student.id, day_of_week=day, start_time_utc=start, end_time_utc=end))
+    db.add(Availability(student_id=student.id, day_of_week=day, start_time=start, end_time=end))
 
     with pytest.raises(IntegrityError):
         db.commit()
@@ -226,14 +236,77 @@ def test_deleting_a_student_deletes_every_table_s_rows(db: Session) -> None:
     db.add_all([
         Task(student_id=student.id, title="Task"),
         ProposedTask(student_id=student.id, title="Proposal", expires_at=EXPIRES),
-        Availability(student_id=student.id, day_of_week=2, start_time_utc="18:00", end_time_utc="20:00"),
+        Availability(student_id=student.id, day_of_week=2, start_time="18:00", end_time="20:00"),
         Document(student_id=student.id, filename="a.png", content_type="image/png",
                  file_path="uploads/a.png", file_size_bytes=10),
+        Job(student_id=student.id, type="study_plan_generation"),
+        _plan(student, sessions=1),
     ])
     db.commit()
 
     db.delete(student)
     db.commit()
 
-    for model in (Task, ProposedTask, Availability, Document):
+    for model in (Task, ProposedTask, Availability, Document, Job, StudyPlan, StudySession):
         assert db.scalars(select(model)).all() == []
+
+
+# --- study plans (contract v0.5) -----------------------------------------------
+
+START = datetime(2026, 11, 30, 9, 0, tzinfo=timezone.utc)
+
+
+def _plan(student: Student, *, sessions: int = 0, status: StudyPlanStatus = StudyPlanStatus.PROPOSED) -> StudyPlan:
+    plan = StudyPlan(
+        student_id=student.id, status=status, start_date=date(2026, 11, 30), end_date=date(2026, 12, 6),
+        timezone="Europe/Istanbul", expires_at=EXPIRES,
+    )
+    plan.sessions = [
+        StudySession(title=f"Session {i}", start_at=START + timedelta(hours=2 * i),
+                     end_at=START + timedelta(hours=2 * i, minutes=90))
+        for i in range(sessions)
+    ]
+    return plan
+
+
+def test_a_student_has_at_most_one_confirmed_plan(db: Session) -> None:
+    student = make_student(db)
+    db.add_all([_plan(student, status=StudyPlanStatus.CONFIRMED), _plan(student), _plan(student)])
+    db.commit()  # any number of proposed plans
+
+    db.add(_plan(student, status=StudyPlanStatus.CONFIRMED))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+    other = make_student(db, "bob@uni.edu")
+    db.add(_plan(other, status=StudyPlanStatus.CONFIRMED))
+    db.commit()
+
+
+def test_deleting_a_plan_deletes_its_sessions_but_a_deleted_task_keeps_them(db: Session) -> None:
+    student = make_student(db)
+    task = Task(student_id=student.id, title="Essay")
+    db.add(task)
+    db.commit()
+    plan = _plan(student, sessions=2)
+    plan.sessions[0].task_id = task.id
+    db.add(plan)
+    db.commit()
+
+    db.delete(task)  # the contract lets a session point to a deleted task
+    db.commit()
+    assert len(db.scalars(select(StudySession)).all()) == 2
+
+    db.delete(plan)
+    db.commit()
+    assert db.scalars(select(StudySession)).all() == []
+
+
+def test_a_session_must_end_after_it_starts(db: Session) -> None:
+    student = make_student(db)
+    plan = _plan(student)
+    plan.sessions = [StudySession(title="Backwards", start_at=START, end_at=START)]
+    db.add(plan)
+    with pytest.raises(IntegrityError):
+        db.commit()

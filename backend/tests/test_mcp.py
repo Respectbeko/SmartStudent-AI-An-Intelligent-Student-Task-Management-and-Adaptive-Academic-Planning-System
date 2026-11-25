@@ -101,7 +101,7 @@ def test_an_unknown_student_is_a_tool_error(api: TestClient) -> None:
 def test_only_the_agreed_tools_exist_and_none_takes_an_identity(api: TestClient, ada_id: str) -> None:
     tools = rpc(api, mcp_headers(ada_id), "tools/list", {})["tools"]
 
-    assert {tool["name"] for tool in tools} == {"list_tasks", "get_task"}
+    assert {tool["name"] for tool in tools} == {"list_tasks", "get_task", "get_availability"}
     for tool in tools:
         arguments = set(tool["inputSchema"].get("properties", {}))
         assert not arguments & {"student_id", "timezone", "timezone_str", "ctx"}, tool["name"]
@@ -189,3 +189,25 @@ def test_the_rest_api_doesnt_accept_the_internal_key_or_serve_mcp(api: TestClien
     response = api.get("/api/v1/tasks", headers={"X-Internal-API-Key": TEST_INTERNAL_KEY, "X-Student-ID": ada_id})
     assert response.status_code == 401
     assert json.loads(response.text) == {"detail": "Please sign in again."}
+
+
+# --- get_availability (Sprint 3, contract v0.5) ----------------------------------
+
+
+def test_get_availability_gives_the_free_times_in_local_time(
+    api: TestClient, ada: dict[str, str], ada_id: str, bob_id: str
+) -> None:
+    slots = [
+        {"day": "wednesday", "start_time": "14:00", "end_time": "16:00"},
+        {"day": "monday", "start_time": "09:00", "end_time": "12:00"},
+    ]
+    assert api.put("/api/v1/availability", json={"slots": slots}, headers=ada).status_code == 200
+
+    result = call(api, ada_id, "get_availability")
+
+    assert result["slots"] == [slots[1], slots[0]]
+    assert result["uses_default"] is False
+    # Bob has none: the planner's default day applies.
+    assert call(api, bob_id, "get_availability") == {
+        "slots": [], "uses_default": True, "default_day": {"start_time": "09:00", "end_time": "21:00"},
+    }
