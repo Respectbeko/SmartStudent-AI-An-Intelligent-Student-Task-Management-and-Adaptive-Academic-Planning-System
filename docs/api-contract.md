@@ -16,6 +16,7 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 - The app only talks to the backend, through the endpoints in this document. It never connects to Ollama, the AI service, MCP servers or the database directly, and it holds no AI keys or service URLs.
 - The backend owns authentication, persistence and every call to the AI service. The internal backend ⇄ AI interface is up to Person J and Person Z and lives outside this document; the app doesn't depend on it.
   - Since v0.3.1: the backend (Python, FastAPI + Pydantic) also runs an MCP server built with the MCP Python SDK. The AI service's MCP client uses it to call backend tools, so the AI agents never touch the database directly. This is server-side only; the app still never connects to MCP.
+  - **AI permissions (agreed 2026-11-25, issue #9):** for the MVP the AI's MCP tools are `list_tasks` and `get_task` (read only) and `create_proposed_task`, which writes only to the backend's proposals, never to tasks. There are no tools that update or delete tasks. When a student asks the AI to change or delete a task, the AI suggests it in its text reply and the student does it in the app. Proposed changes (`proposed_changes`, with an `updated_at` check against overwriting newer edits) may come after the MVP, in their own list and confirm endpoint, never inside `proposed_tasks`.
   - What the interface carries is still open (open question 6). Whatever it looks like, it has to carry what this contract exposes: the student's id and time zone (`X-Timezone`), task and document context, `document_ids` restrictions, proposed tasks (with `due_at: null` when there is no deadline), citations (`page`/`location`/`excerpt`) and student-readable errors.
 - **The AI proposes, the student decides.** Anything the AI generates that changes the student's data (tasks, study plans) comes back as a *proposal*. Nothing is saved until the student confirms it through an explicit endpoint.
 
@@ -358,6 +359,7 @@ Received on 2026-11-24 in GitHub issues #3 (Person J) and #9 (Person Z). Where t
 | Chat | Answer and propose in one reply (Person Z). 2000 characters, enforced with `422`. `404` for an unknown or expired conversation. Message ids are globally unique UUIDs (Person J). About 5–15 s per reply, 15–45 s with document search; `503` when the AI is down or times out; 90 s timeout OK (Person J and Person Z). |
 | Web sources | Planned for RAG, clearly marked, with a URL; citation shape to be agreed (Person Z). |
 | Backend ⇄ AI | MCP tools scoped to the student: tasks, availability, document metadata. The backend passes the current UTC time and the student's time zone to the AI (Person J). |
+| AI permissions | Agreed by all three on 2026-11-25 (issue #9): the AI reads tasks (`list_tasks`, `get_task`) and creates proposals (`create_proposed_task`), and nothing else. Updates and deletes are suggested in the reply text only; proposed changes are postponed until after the MVP (Person Z, Person J, Person S). See [Architecture](#architecture). |
 | Local testing | `health` runs now. `auth/*` and `tasks/*` are expected to run locally on port 8000 (`http://10.0.2.2:8000/api/v1/` from the emulator) by **Wed 2026-11-25**. |
 | Demo URL | Local `http://10.0.2.2:8000/api/v1/` for now; LAN IP, tunnel or VM for the demo, to be decided before Sprint 5 (Person J). |
 
@@ -373,7 +375,7 @@ Answered and removed since v0.3: deadline representation (`due_date`), the time 
 6. **Conversation memory (Person J, Person Z):** how many earlier messages the AI sees, and when conversations expire.
 7. **Enum values (Person J, issue #3):** the backend code on `main` uses `pending`/`completed` for `status` and capitalized `category` values (`"Assignment"`, …). Please use the contract values: `todo | in_progress | done` and `assignment | exam | project | quiz | presentation | other`.
 8. **Extraction jobs (Person J):** when `tasks/extract` returns `202 Job` for a large document, how does the app get the proposals after the job succeeds? Suggestion: `result_id` is an extraction id, and `GET tasks/extract/{result_id}` returns the same `{"proposed_tasks", "warnings"}` body as the synchronous call. Which size counts as "large"?
-9. **Backend ⇄ AI interface (Person J, Person Z):** MCP tool names and payloads. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
+9. **Backend ⇄ AI interface (Person J, Person Z):** the MCP tool set is agreed (see [Architecture](#architecture)); their payloads are still open. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
 
 ## Changelog
 
@@ -388,6 +390,7 @@ Answered and removed since v0.3: deadline representation (`due_date`), the time 
 - Person J's full answers recorded: login and token, PATCH, time zone, Jobs (shape OK, 24 h retention), transactional confirm, the v0.2 decisions, chat latency (5–15 s, 15–45 s with documents) and the local test date.
 - Jobs: agreed. `tasks/extract` for a large document returns `202 Job`; text stays synchronous.
 - Open questions renumbered: 5 answered, new ones on the confirm body, `tasks/extract` names, date-only PATCH, the chat endpoint, web citations, conversation memory, the backend's enum values and extraction jobs.
+- 2026-11-25: AI permissions agreed in issue #9. The AI's MCP tools read tasks and create proposals only; updates and deletes are text suggestions, and proposed changes are postponed until after the MVP. Open question 9 narrowed to the tool payloads.
 
 **v0.3.1 (2026-11-22)**, after Person J's first answers:
 - Recorded Person J's answers: FastAPI + Pydantic, and the FastAPI default error format is confirmed.
