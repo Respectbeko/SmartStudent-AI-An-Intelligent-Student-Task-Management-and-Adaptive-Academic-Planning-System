@@ -1,5 +1,8 @@
 """Application settings, read from environment variables and `backend/.env`.
 
+Use `from app.config import settings` (or `get_settings()`). Field names are
+upper case, matching the environment variables.
+
 Secrets have no defaults on purpose: the server refuses to start without them,
 so a forgotten setting can never fall back to a value that is public on GitHub.
 """
@@ -8,14 +11,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-API_V1_PREFIX = "/api/v1"
-
-SECRET_KEY_MIN_LENGTH = 32
+SECRET_MIN_LENGTH = 32
 # A random key has many different characters; "x" * 32 or padding doesn't.
-SECRET_KEY_MIN_DISTINCT = 10
+SECRET_MIN_DISTINCT = 10
 
 # backend/.env, wherever the server or alembic is started from.
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -28,33 +29,44 @@ class DatabaseSettings(BaseSettings):
 
     model_config = _ENV
 
-    database_url: str = Field(min_length=1)
+    DATABASE_URL: str = Field(min_length=1)
 
 
 class Settings(BaseSettings):
     model_config = _ENV
 
-    project_name: str = "SmartStudent AI Backend"
-    environment: Literal["development", "test", "production"] = "development"
+    PROJECT_NAME: str = "SmartStudent AI Backend"
+    ENVIRONMENT: Literal["development", "test", "production"] = "development"
+    API_V1_PREFIX: str = "/api/v1"
 
-    database_url: str = Field(min_length=1)
-    secret_key: SecretStr
+    DATABASE_URL: str = Field(min_length=1)
 
-    # Agreed values from the API contract (v0.3/v0.4).
-    access_token_expire_seconds: int = Field(default=86_400, gt=0)
-    proposal_ttl_hours: int = Field(default=24, gt=0)
-    max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    # Secrets: required, never logged (repr=False).
+    SECRET_KEY: str = Field(repr=False)  # signs access tokens
+    INTERNAL_API_KEY: str = Field(repr=False)  # AI service → backend (MCP, /internal)
 
-    @field_validator("secret_key")
+    ALGORITHM: str = "HS256"
+    # Agreed in v0.4: 24 h tokens (`expires_in: 86400` in the login response).
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=1440, gt=0)
+    AI_SERVICE_URL: str = "http://localhost:8001"
+    # Agreed limits: 10 MB per uploaded file, proposals expire after 24 h.
+    MAX_FILE_SIZE_BYTES: int = Field(default=10 * 1024 * 1024, gt=0)
+    PROPOSAL_TTL_HOURS: int = Field(default=24, gt=0)
+
+    @field_validator("SECRET_KEY", "INTERNAL_API_KEY")
     @classmethod
-    def _secret_key_is_strong(cls, value: SecretStr) -> SecretStr:
-        raw = value.get_secret_value().strip()
-        if len(raw) < SECRET_KEY_MIN_LENGTH or len(set(raw)) < SECRET_KEY_MIN_DISTINCT:
+    def _secret_is_strong(cls, value: str) -> str:
+        raw = value.strip()
+        if len(raw) < SECRET_MIN_LENGTH or len(set(raw)) < SECRET_MIN_DISTINCT:
             raise ValueError(
-                f"SECRET_KEY must be a random value of at least {SECRET_KEY_MIN_LENGTH}"
-                " characters; see .env.example"
+                f"must be a random value of at least {SECRET_MIN_LENGTH} characters;"
+                " see .env.example"
             )
-        return value
+        return raw
+
+    @property
+    def ACCESS_TOKEN_EXPIRE_SECONDS(self) -> int:  # noqa: N802  (matches the other names)
+        return self.ACCESS_TOKEN_EXPIRE_MINUTES * 60
 
 
 @lru_cache
@@ -63,4 +75,12 @@ def get_settings() -> Settings:
 
 
 def get_database_url() -> str:
-    return DatabaseSettings().database_url  # type: ignore[call-arg]
+    return DatabaseSettings().DATABASE_URL  # type: ignore[call-arg]
+
+
+def __getattr__(name: str) -> Settings:
+    # `from app.config import settings` reads the environment on first use,
+    # not at import, so modules and tests can be imported without a .env.
+    if name == "settings":
+        return get_settings()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

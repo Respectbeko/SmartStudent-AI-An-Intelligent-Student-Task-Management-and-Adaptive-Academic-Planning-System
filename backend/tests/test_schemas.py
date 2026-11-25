@@ -10,12 +10,12 @@ from pydantic import ValidationError
 from app.models import TaskCategory, TaskPriority, TaskStatus
 from app.schemas import (
     ConfirmProposalsRequest,
-    LoginRequest,
+    StudentLogin,
     TaskCreate,
-    TaskOut,
+    TaskResponse,
     TaskUpdate,
-    UserCreate,
-    UserOut,
+    StudentCreate,
+    StudentResponse,
 )
 
 
@@ -30,7 +30,7 @@ def test_enum_values_match_the_contract() -> None:
 # --- users ------------------------------------------------------------------
 
 def test_register_normalizes_email_and_name_but_not_the_password() -> None:
-    user = UserCreate.model_validate(
+    user = StudentCreate.model_validate(
         {"email": "  Ada@Uni.EDU ", "password": " pass word ", "full_name": "  Ada Lovelace "}
     )
 
@@ -52,17 +52,17 @@ def test_register_normalizes_email_and_name_but_not_the_password() -> None:
 )
 def test_register_limits(body: dict[str, str]) -> None:
     with pytest.raises(ValidationError):
-        UserCreate.model_validate(body)
+        StudentCreate.model_validate(body)
 
 
 def test_login_lowercases_the_email() -> None:
-    assert LoginRequest.model_validate({"email": " Ada@Uni.edu", "password": "x"}).email == "ada@uni.edu"
+    assert StudentLogin.model_validate({"email": " Ada@Uni.edu", "password": "x"}).email == "ada@uni.edu"
 
 
 def test_user_out_has_exactly_the_contract_fields() -> None:
     user = SimpleNamespace(id=uuid.uuid4(), email="ada@uni.edu", full_name="Ada", hashed_password="h")
 
-    body = UserOut.model_validate(user).model_dump(mode="json")
+    body = StudentResponse.model_validate(user).model_dump(mode="json")
 
     assert set(body) == {"id", "email", "full_name"}
 
@@ -71,6 +71,8 @@ def test_user_out_has_exactly_the_contract_fields() -> None:
 
 def test_task_create_defaults() -> None:
     task = TaskCreate.model_validate({"title": "  Essay  "})
+
+    assert task.estimated_minutes == 60
 
     assert task.title == "Essay"
     assert task.priority is TaskPriority.MEDIUM
@@ -140,14 +142,14 @@ def test_task_update_rejects_null_for_fields_that_cant_be_cleared(field: str, la
 def test_task_out_serializes_utc_timestamps_with_z() -> None:
     now = datetime(2026, 11, 20, 14, 0, tzinfo=timezone.utc)
     task = SimpleNamespace(
-        id=uuid.UUID("7f3c0000-0000-0000-0000-000000000001"), user_id=uuid.uuid4(),
+        id=uuid.UUID("7f3c0000-0000-0000-0000-000000000001"), student_id=uuid.uuid4(), estimated_minutes=90,
         title="Lab report", description=None, course="PHYS 102",
         due_at=now, due_date_only=False, due_date=None,
         priority=TaskPriority.HIGH, status=TaskStatus.IN_PROGRESS, category=TaskCategory.ASSIGNMENT,
         created_at=now, updated_at=now,
     )
 
-    body = TaskOut.model_validate(task).model_dump(mode="json")
+    body = TaskResponse.model_validate(task).model_dump(mode="json")
 
     assert body == {
         "id": "7f3c0000-0000-0000-0000-000000000001",
@@ -160,6 +162,8 @@ def test_task_out_serializes_utc_timestamps_with_z() -> None:
         "priority": "high",
         "status": "in_progress",
         "category": "assignment",
+        # Not in the contract yet; the app ignores unknown fields, so adding it is safe.
+        "estimated_minutes": 90,
         "created_at": "2026-11-20T14:00:00Z",
         "updated_at": "2026-11-20T14:00:00Z",
     }
@@ -195,4 +199,16 @@ def test_confirm_rejects(tasks: list[dict[str, str]]) -> None:
 
 def test_login_accepts_any_password_so_a_wrong_one_gets_401_not_422() -> None:
     # The app's sign-in only needs some password; a 200-character one is just wrong.
-    assert len(LoginRequest.model_validate({"email": "ada@uni.edu", "password": "p" * 200}).password) == 200
+    assert len(StudentLogin.model_validate({"email": "ada@uni.edu", "password": "p" * 200}).password) == 200
+
+
+@pytest.mark.parametrize("minutes", [4, 1441])
+def test_estimated_minutes_range(minutes: int) -> None:
+    with pytest.raises(ValidationError):
+        TaskCreate.model_validate({"title": "Essay", "estimated_minutes": minutes})
+
+
+def test_internal_names_never_reach_the_json() -> None:
+    # The app's DTOs know "id", not "student_id"; the database names stay internal.
+    assert "student_id" not in TaskResponse.model_fields
+    assert set(StudentResponse.model_fields) == {"id", "email", "full_name"}

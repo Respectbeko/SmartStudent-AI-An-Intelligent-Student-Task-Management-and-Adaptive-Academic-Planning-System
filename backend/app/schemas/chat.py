@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.schemas.proposal import ProposedTaskOut
+from app.schemas.proposal import ProposedTaskResponse
 
 # Agreed in v0.4: the app checks it before sending; the backend answers 422 above it.
 CHAT_MESSAGE_MAX = 2000
@@ -38,7 +38,7 @@ class ChatSendRequest(BaseModel):
     client_message_id: UUID | None = None
 
 
-class CitationOut(BaseModel):
+class CitationResponse(BaseModel):
     """Citation. A web-source shape (`source`, `url`) is still open (v0.4 open question 5)."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -50,7 +50,7 @@ class CitationOut(BaseModel):
     excerpt: str
 
 
-class ChatMessageOut(BaseModel):
+class ChatMessageResponse(BaseModel):
     """ChatMessage. Message ids are globally unique UUIDs (Person J, v0.4)."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -59,8 +59,8 @@ class ChatMessageOut(BaseModel):
     role: ChatRole
     content: str
     created_at: datetime
-    citations: list[CitationOut] = []
-    proposed_tasks: list[ProposedTaskOut] = []
+    citations: list[CitationResponse] = []
+    proposed_tasks: list[ProposedTaskResponse] = []
 
     @model_validator(mode="after")
     def _never_an_empty_reply(self) -> Self:
@@ -72,7 +72,7 @@ class ChatMessageOut(BaseModel):
 
 class ChatSendResponse(BaseModel):
     conversation_id: UUID
-    reply: ChatMessageOut
+    reply: ChatMessageResponse
 
     @model_validator(mode="after")
     def _reply_is_from_the_assistant(self) -> Self:

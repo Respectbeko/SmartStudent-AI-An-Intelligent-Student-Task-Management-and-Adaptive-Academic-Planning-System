@@ -8,10 +8,10 @@ from pydantic import ValidationError
 
 from app.models import TaskCategory, TaskPriority
 from app.schemas import (
-    ChatMessageOut,
+    ChatMessageResponse,
     ChatSendRequest,
     ChatSendResponse,
-    ProposedTaskOut,
+    ProposedTaskResponse,
     TaskExtractRequest,
     TaskExtractResponse,
 )
@@ -20,8 +20,8 @@ from app.schemas.chat import EMPTY_REPLY_FALLBACK
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 
 
-def proposal() -> ProposedTaskOut:
-    return ProposedTaskOut(
+def proposal() -> ProposedTaskResponse:
+    return ProposedTaskResponse(
         id=uuid.uuid4(), title="OS exam", description=None, course=None,
         due_at=None, due_date_only=False, due_date=None,
         priority=TaskPriority.HIGH, category=TaskCategory.EXAM,
@@ -66,8 +66,8 @@ def test_an_unknown_conversation_id_is_not_a_validation_error() -> None:
 
 # --- reply ----------------------------------------------------------------------
 
-def reply(content: str, proposals: list[ProposedTaskOut] | None = None, role: str = "assistant") -> ChatMessageOut:
-    return ChatMessageOut.model_validate(
+def reply(content: str, proposals: list[ProposedTaskResponse] | None = None, role: str = "assistant") -> ChatMessageResponse:
+    return ChatMessageResponse.model_validate(
         {"id": uuid.uuid4(), "role": role, "content": content, "created_at": NOW,
          "proposed_tasks": proposals or []}
     )

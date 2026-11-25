@@ -12,7 +12,7 @@ CONFIRM_MAX = 50
 EXTRACT_TEXT_MAX = 20_000
 
 
-class ProposedTaskOut(BaseModel):
+class ProposedTaskResponse(BaseModel):
     """ProposedTask: a task the AI suggests. `id` is a proposal id, not a task id."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -77,6 +77,6 @@ class TaskExtractRequest(BaseModel):
 class TaskExtractResponse(BaseModel):
     """Saves nothing: the student confirms through tasks/proposals/confirm."""
 
-    proposed_tasks: list[ProposedTaskOut] = []
+    proposed_tasks: list[ProposedTaskResponse] = []
     # v0.4: student-readable notes, e.g. "No deadline found for 2 tasks".
     warnings: list[str] = []

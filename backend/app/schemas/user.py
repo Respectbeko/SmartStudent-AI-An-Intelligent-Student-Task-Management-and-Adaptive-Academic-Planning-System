@@ -26,7 +26,7 @@ FullName = Annotated[
 ]
 
 
-class UserCreate(BaseModel):
+class StudentCreate(BaseModel):
     """POST auth/register."""
 
     email: Email
@@ -34,7 +34,7 @@ class UserCreate(BaseModel):
     full_name: FullName
 
 
-class LoginRequest(BaseModel):
+class StudentLogin(BaseModel):
     """POST auth/login (JSON, not form data).
 
     Neither field is checked against the registration rules: a malformed email
@@ -55,7 +55,7 @@ class TokenResponse(BaseModel):
     expires_in: int
 
 
-class UserOut(BaseModel):
+class StudentResponse(BaseModel):
     """User, as returned by auth/register and users/me."""
 
     model_config = ConfigDict(from_attributes=True)

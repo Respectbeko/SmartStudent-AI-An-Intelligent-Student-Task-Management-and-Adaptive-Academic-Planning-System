@@ -71,18 +71,29 @@ def make_engine(url: str, **kwargs: Any) -> Engine:
 
 @lru_cache
 def get_engine() -> Engine:
-    return make_engine(get_settings().database_url)
+    return make_engine(get_settings().DATABASE_URL)
 
 
 @lru_cache
-def _session_factory() -> sessionmaker[Session]:
+def get_session_factory() -> sessionmaker[Session]:
     return sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False)
 
 
 def get_db() -> Iterator[Session]:
     """FastAPI dependency: one session per request, closed afterwards."""
-    session = _session_factory()()
+    session = get_session_factory()()
     try:
         yield session
     finally:
         session.close()
+
+
+def __getattr__(name: str) -> object:
+    # `from app.database import engine, SessionLocal` (used by the routers and
+    # the MCP server) creates them on first use, not at import, so modules and
+    # tests can be imported without a database or a .env.
+    if name == "engine":
+        return get_engine()
+    if name == "SessionLocal":
+        return get_session_factory()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

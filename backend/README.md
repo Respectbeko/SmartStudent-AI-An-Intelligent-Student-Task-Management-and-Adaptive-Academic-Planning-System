@@ -13,7 +13,7 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt
 
-cp .env.example .env          # then set SECRET_KEY (the file explains how)
+cp .env.example .env          # then set SECRET_KEY and INTERNAL_API_KEY (the file explains how)
 docker compose up -d          # local PostgreSQL on 127.0.0.1:5432
 alembic upgrade head          # create the tables
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
@@ -23,7 +23,9 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 - API docs (not in production): <http://localhost:8000/api/v1/docs>
 - From the Android emulator: `http://10.0.2.2:8000/api/v1/`. `--host 0.0.0.0` is needed for that.
 
-The server refuses to start without `DATABASE_URL` and a `SECRET_KEY` of at least 32 characters. There are no default secrets in the code, so a missing setting can't fall back to a value that is public on GitHub.
+The server refuses to start without `DATABASE_URL`, `SECRET_KEY` and `INTERNAL_API_KEY`; each secret must be at least 32 random characters. There are no default secrets in the code, so a missing setting can't fall back to a value that is public on GitHub.
+
+In code, use `from app.config import settings` (`settings.SECRET_KEY`, `settings.ACCESS_TOKEN_EXPIRE_MINUTES`, …) and `from app.database import get_db, SessionLocal, engine`. All of them are created on first use, not at import, so tests can import any module without a `.env`.
 
 ## Tests
 
@@ -46,8 +48,8 @@ backend/
     main.py        create_app(): the FastAPI app, routers under /api/v1
     config.py      Settings from the environment / .env
     errors.py      422 bodies with messages for students
-    db.py          engine, sessions (get_db), Base, UTCDateTime
-    models.py      User, Task, ProposedTask and the enums
+    database.py    engine, sessions (get_db), Base, UTCDateTime
+    models.py      Student, Task, ProposedTask, Availability, Document and the enums
     schemas/       request and response bodies (user, task, proposal, chat)
     deadlines.py   date-only deadlines and PATCH rules (pure functions)
     timezones.py   X-Timezone header → ZoneInfo (RequestZone dependency)
@@ -63,8 +65,11 @@ backend/
 - **PATCH**: only the fields that are sent change, and `null` clears `description`, `course`, `due_at` and `due_date` (`TaskUpdate.changes()`). `null` for any other field is a `422`.
 - **X-Timezone**: a missing or unknown zone falls back to UTC.
 - **Emails** are stored lower-cased and are unique. Passwords are 8–128 characters and are never trimmed. Names are 2–100 characters.
-- **Students only see their own data**: every task and proposal row has a `user_id`, and deleting a user deletes their rows.
-- **Proposals** (`proposed_tasks`) record `expires_at`, plus `confirmed_at` once they're confirmed, so each one can be confirmed only once.
+- **Students only see their own data**: every table has a `student_id`, and deleting a student deletes their rows. The API calls the account "User" (`users/me`), but the internal names (`Student`, `student_id`) never appear in the JSON.
+- **Proposals** (`proposed_tasks`) record `expires_at`, plus `confirmed_at` once they're confirmed, so each one can be confirmed only once. `proposal.is_confirmed` works in Python and in queries.
+- **Tasks** have `estimated_minutes` (5–1440, default 60) for the study planner. It's an extra JSON field that isn't in the contract yet; the app ignores it.
+- **Availability** (`availabilities`): weekly slots, `day_of_week` 0 (Monday) to 6, with `"HH:MM"` start and end times in UTC. The database checks the ranges.
+- **Documents** (`documents`): `content_type` is the MIME type, `status` is `processing | ready | failed` (contract values), and there are `page_count` and `error_message`. `file_path` stays server-side.
 - **Errors**: `422` keeps FastAPI's `{"detail": [{"loc", "msg", "type"}]}` shape, because the app joins the `msg` values and shows them. `app/errors.py` writes each `msg` for a student (for example "Password must have at least 8 characters.") and leaves out `input`, so a rejected password is never echoed back. Write `HTTPException` details for students too.
 - **Sign-in** accepts any password up to 1024 characters, so a wrong one always gets `401` ("Wrong email or password" in the app), never a `422`.
 - **Chat** (`schemas/chat.py`, endpoint in a later sprint): `message` is at most 2000 characters after trimming (`422` above that). `conversation_id` isn't parsed as a UUID, so an unknown one gets the agreed `404`. `client_message_id` marks retries of the same message. An assistant reply may have empty `content` only when it proposes tasks; otherwise it gets a fallback text, because the app treats an empty reply as an error.

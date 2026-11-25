@@ -18,19 +18,21 @@ from sqlalchemy.orm import Session
 
 from app import models  # noqa: F401  (registers the tables)
 from app.config import Settings
-from app.db import Base, make_engine
+from app.database import Base, make_engine
 from app.main import create_app
 
 TEST_SECRET = "test-secret-key-that-is-at-least-32-characters-long"
+TEST_INTERNAL_KEY = "test-internal-api-key-shared-with-the-ai-service"
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 
 
 @pytest.fixture
 def settings() -> Settings:
     return Settings(
-        environment="test",
-        database_url="sqlite://",
-        secret_key=TEST_SECRET,
+        ENVIRONMENT="test",
+        DATABASE_URL="sqlite://",
+        SECRET_KEY=TEST_SECRET,
+        INTERNAL_API_KEY=TEST_INTERNAL_KEY,
         _env_file=None,  # type: ignore[call-arg]  # ignore a developer's backend/.env
     )
 

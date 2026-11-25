@@ -1,12 +1,15 @@
 from datetime import date, datetime
-from typing import Any, Self
+from typing import Annotated, Any, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.deadlines import ONLY_DATE_ONLY_HAS_A_DUE_DATE
-from app.models import TaskCategory, TaskPriority, TaskStatus
+from app.models import ESTIMATED_MINUTES_DEFAULT, TaskCategory, TaskPriority, TaskStatus
 from app.schemas.common import Course, Description, IsoDate, IsoDateTime, Title, reject_nulls
+
+
+EstimatedMinutes = Annotated[int, Field(ge=5, le=1440)]
 
 
 class TaskFields(BaseModel):
@@ -33,6 +36,8 @@ class TaskCreate(TaskFields):
     """POST tasks. Only title is required; status always starts as todo."""
 
     category: TaskCategory = TaskCategory.OTHER
+    # For the study planner; not in the contract yet, so the app doesn't send it.
+    estimated_minutes: EstimatedMinutes = ESTIMATED_MINUTES_DEFAULT
 
 
 class TaskUpdate(BaseModel):
@@ -51,13 +56,14 @@ class TaskUpdate(BaseModel):
     priority: TaskPriority | None = None
     status: TaskStatus | None = None
     category: TaskCategory | None = None
+    estimated_minutes: EstimatedMinutes | None = None
 
     @model_validator(mode="after")
     def _no_null_for_required_fields(self) -> Self:
         reject_nulls(
             self.__dict__,
             self.model_fields_set,
-            ("title", "due_date_only", "priority", "status", "category"),
+            ("title", "due_date_only", "priority", "status", "category", "estimated_minutes"),
         )
         return self
 
@@ -66,7 +72,7 @@ class TaskUpdate(BaseModel):
         return self.model_dump(exclude_unset=True)
 
 
-class TaskOut(BaseModel):
+class TaskResponse(BaseModel):
     """Task, as returned by every tasks endpoint."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -81,5 +87,6 @@ class TaskOut(BaseModel):
     priority: TaskPriority
     status: TaskStatus
     category: TaskCategory
+    estimated_minutes: int
     created_at: datetime
     updated_at: datetime

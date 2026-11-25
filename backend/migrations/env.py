@@ -12,7 +12,7 @@ from sqlalchemy import pool
 
 from app import models  # noqa: F401  (registers the tables on Base.metadata)
 from app.config import get_database_url
-from app.db import Base, UTCDateTime, make_engine
+from app.database import Base, UTCDateTime, make_engine
 
 config = context.config
 

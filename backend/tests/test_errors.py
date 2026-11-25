@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.schemas import ChatSendRequest, ConfirmProposalsRequest, TaskCreate, TaskUpdate, UserCreate
+from app.schemas import ChatSendRequest, ConfirmProposalsRequest, TaskCreate, TaskUpdate, StudentCreate
 
 
 @pytest.fixture
@@ -16,7 +16,7 @@ def api(settings: Settings) -> TestClient:
     app: FastAPI = create_app(settings)
 
     @app.post("/test/register")
-    def register(body: UserCreate) -> dict[str, str]:
+    def register(body: StudentCreate) -> dict[str, str]:
         return {}
 
     @app.post("/test/tasks")

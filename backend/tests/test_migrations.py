@@ -8,7 +8,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import Engine, inspect
 
-from app.db import Base
+from app.database import Base
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -26,7 +26,7 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(engine: Eng
         command.upgrade(_alembic_config(engine, connection), "head")
 
     assert set(inspect(engine).get_table_names()) == {
-        "alembic_version", "users", "tasks", "proposed_tasks"
+        "alembic_version", "students", "tasks", "proposed_tasks", "availabilities", "documents"
     }
     with engine.connect() as connection:
         diff = compare_metadata(

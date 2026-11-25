@@ -35,6 +35,7 @@ FIELD_LABELS = {
     "document_ids": "Documents",
     "document_id": "Document",
     "text": "Text",
+    "estimated_minutes": "Estimated time",
 }
 
 # Fields that hold lists; their length errors count items, not characters.

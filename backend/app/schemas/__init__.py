@@ -1,38 +1,38 @@
 """Request and response bodies. Names and fields follow docs/api-contract.md (v0.4)."""
 
 from app.schemas.chat import (
-    ChatMessageOut,
+    ChatMessageResponse,
     ChatRole,
     ChatSendRequest,
     ChatSendResponse,
-    CitationOut,
+    CitationResponse,
 )
 from app.schemas.proposal import (
     ConfirmedProposal,
     ConfirmProposalsRequest,
-    ProposedTaskOut,
+    ProposedTaskResponse,
     TaskExtractRequest,
     TaskExtractResponse,
 )
-from app.schemas.task import TaskCreate, TaskOut, TaskUpdate
-from app.schemas.user import LoginRequest, TokenResponse, UserCreate, UserOut
+from app.schemas.task import TaskCreate, TaskResponse, TaskUpdate
+from app.schemas.user import StudentLogin, TokenResponse, StudentCreate, StudentResponse
 
 __all__ = [
-    "ChatMessageOut",
+    "ChatMessageResponse",
     "ChatRole",
     "ChatSendRequest",
     "ChatSendResponse",
-    "CitationOut",
+    "CitationResponse",
     "ConfirmProposalsRequest",
     "ConfirmedProposal",
-    "LoginRequest",
-    "ProposedTaskOut",
+    "StudentLogin",
+    "ProposedTaskResponse",
     "TaskExtractRequest",
     "TaskExtractResponse",
     "TaskCreate",
-    "TaskOut",
+    "TaskResponse",
     "TaskUpdate",
     "TokenResponse",
-    "UserCreate",
-    "UserOut",
+    "StudentCreate",
+    "StudentResponse",
 ]
