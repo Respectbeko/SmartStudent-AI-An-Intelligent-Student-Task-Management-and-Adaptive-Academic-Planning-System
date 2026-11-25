@@ -3,6 +3,7 @@ package com.smartstudent.ai.data.repository
 import com.smartstudent.ai.data.AppException
 import com.smartstudent.ai.data.remote.NetworkModule
 import com.smartstudent.ai.domain.model.Citation
+import com.smartstudent.ai.domain.model.TaskCategory
 import com.smartstudent.ai.domain.model.TaskPriority
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -128,6 +129,39 @@ class NetworkChatRepositoryTest {
 
         assertEquals(LocalDateTime.of(2026, 11, 20, 23, 59), proposal.dueAt)
         assertTrue(proposal.dueDateOnly)
+    }
+
+    @Test
+    fun `a date-only proposal with only due_date keeps its deadline and day`() = runTest {
+        zone = ZoneId.of("America/Los_Angeles")
+        enqueue(
+            200,
+            reply(extra = ""","proposed_tasks":[{"id":"p1","title":"Essay","due_date_only":true,"due_date":"2026-12-04"},
+                                                 {"id":"p2","title":"Quiz","due_date_only":true,"due_date":"2026-12-05",
+                                                  "due_at":"2026-12-05T20:59:00Z"}]"""),
+        )
+
+        val (onlyDate, both) = repository.send("Essay by Dec 4, quiz on Dec 5", conversationId = null).proposedTasks
+
+        assertEquals(LocalDateTime.of(2026, 12, 4, 23, 59), onlyDate.dueAt)
+        assertTrue(onlyDate.dueDateOnly)
+        // due_date wins: 20:59Z would be 12:59 on Dec 5 in Los Angeles, but the day is what counts.
+        assertEquals(LocalDateTime.of(2026, 12, 5, 23, 59), both.dueAt)
+        assertTrue(both.dueDateOnly)
+    }
+
+    @Test
+    fun `a proposal's category is mapped, and an unknown one is not set`() = runTest {
+        enqueue(
+            200,
+            reply(extra = ""","proposed_tasks":[{"id":"p1","title":"Lab","category":"assignment"},
+                                                 {"id":"p2","title":"Talk","category":"keynote"},
+                                                 {"id":"p3","title":"Other"}]"""),
+        )
+
+        val categories = repository.send("Tasks?", conversationId = null).proposedTasks.map { it.category }
+
+        assertEquals(listOf(TaskCategory.ASSIGNMENT, null, null), categories)
     }
 
     @Test

@@ -25,14 +25,21 @@ fun CitationDto.toDomain(): Citation = Citation(
     excerpt = excerpt,
 )
 
-/** A date-only deadline goes through [parseDueAt] like a task's, so it keeps its day across time zones. */
-fun ProposedTaskDto.toDomain(zone: ZoneId = ZoneId.systemDefault()): ProposedTask = ProposedTask(
-    id = id,
-    title = title,
-    course = course.orEmpty(),
-    description = description.orEmpty(),
-    dueAt = dueAt?.let { parseDueAt(it, dueDateOnly, zone) },
-    dueDateOnly = dueAt != null && dueDateOnly,
-    priority = priority.toDomain(),
-    evidence = evidence?.takeIf { it.isNotBlank() },
-)
+/**
+ * The deadline goes through [parseDeadline] like a task's: a date-only proposal uses `due_date` (v0.4) and
+ * keeps its day across time zones, also when the AI sent only `due_date` and no `due_at`.
+ */
+fun ProposedTaskDto.toDomain(zone: ZoneId = ZoneId.systemDefault()): ProposedTask {
+    val deadline = parseDeadline(dueAt, dueDate, dueDateOnly, zone)
+    return ProposedTask(
+        id = id,
+        title = title,
+        course = course.orEmpty(),
+        description = description.orEmpty(),
+        dueAt = deadline,
+        dueDateOnly = deadline != null && dueDateOnly,
+        priority = priority.toDomain(),
+        evidence = evidence?.takeIf { it.isNotBlank() },
+        category = category?.toDomain(),
+    )
+}
