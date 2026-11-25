@@ -25,6 +25,7 @@ _DEADLINE_FIELDS = ("due_at", "due_date_only", "due_date")
 
 
 ONLY_DATE_ONLY_HAS_A_DUE_DATE = "A due date can only be set for a deadline without a time."
+OUT_OF_RANGE = "This date is out of range."
 
 
 class DeadlineError(ValueError):
@@ -43,12 +44,29 @@ class Deadline:
 
 
 def end_of_day(day: date, zone: ZoneInfo) -> datetime:
-    """23:59 on `day` in `zone`, as a UTC instant."""
-    return datetime.combine(day, DATE_ONLY_TIME, tzinfo=zone).astimezone(timezone.utc)
+    """23:59 on `day` in `zone`, as a UTC instant.
+
+    Raises DeadlineError when that instant is outside what Python can hold
+    (e.g. 9999-12-31 west of UTC), so the API answers 422, not 500.
+    """
+    try:
+        return datetime.combine(day, DATE_ONLY_TIME, tzinfo=zone).astimezone(timezone.utc)
+    except OverflowError:
+        raise DeadlineError(OUT_OF_RANGE) from None
+
+
+def to_utc(instant: datetime) -> datetime:
+    try:
+        return instant.astimezone(timezone.utc)
+    except OverflowError:  # e.g. 0001-01-01T00:00:00+05:00
+        raise DeadlineError(OUT_OF_RANGE) from None
 
 
 def _local_day(instant: datetime, zone: ZoneInfo) -> date:
-    return instant.astimezone(zone).date()
+    try:
+        return instant.astimezone(zone).date()
+    except OverflowError:
+        raise DeadlineError(OUT_OF_RANGE) from None
 
 
 def _date_only(day: date, zone: ZoneInfo) -> Deadline:
@@ -58,7 +76,7 @@ def _date_only(day: date, zone: ZoneInfo) -> Deadline:
 def _timed(due_at: datetime | None) -> Deadline:
     if due_at is None:
         return Deadline.none()
-    return Deadline(due_at=due_at.astimezone(timezone.utc), due_date_only=False, due_date=None)
+    return Deadline(due_at=to_utc(due_at), due_date_only=False, due_date=None)
 
 
 def resolve_deadline(

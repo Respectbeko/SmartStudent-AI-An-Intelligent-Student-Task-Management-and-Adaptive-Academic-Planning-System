@@ -1,7 +1,16 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+)
 
 from app.models import EMAIL_MAX
 
@@ -18,6 +27,18 @@ def _normalize_email(value: Any) -> Any:
 
 
 Email = Annotated[EmailStr, BeforeValidator(_normalize_email), Field(max_length=EMAIL_MAX)]
+_EMAIL = TypeAdapter(Email)
+
+
+def _login_email(value: Any) -> Any:
+    # The same normalization as registration (e.g. a punycode domain
+    # "xn--ni-wka.edu" is stored as "üni.edu"), so either spelling signs in.
+    # Input that isn't a valid email stays as it is and matches no account.
+    value = _normalize_email(value)
+    try:
+        return _EMAIL.validate_python(value).lower()
+    except ValidationError:
+        return value
 # Passwords are never trimmed: spaces are part of the password.
 Password = Annotated[str, Field(min_length=PASSWORD_MIN, max_length=PASSWORD_MAX)]
 FullName = Annotated[
@@ -44,7 +65,7 @@ class StudentLogin(BaseModel):
     """
 
     email: Annotated[
-        str, BeforeValidator(_normalize_email), Field(min_length=1, max_length=LOGIN_INPUT_MAX)
+        str, BeforeValidator(_login_email), Field(min_length=1, max_length=LOGIN_INPUT_MAX)
     ]
     password: Annotated[str, Field(min_length=1, max_length=LOGIN_INPUT_MAX)]
 

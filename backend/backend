@@ -1,4 +1,0 @@
-mkdir -p backend/app backend/docs backend/tests
-touch backend/requirements.txt backend/.env.example
-touch backend/app/__init__.py backend/app/main.py backend/app/config.py backend/app/database.py backend/app/models.py backend/app/schemas.py
-touch backend/docs/backend-architecture.md backend/tests/test_sprint1.py

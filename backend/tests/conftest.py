@@ -8,17 +8,22 @@ them on another database, e.g. the PostgreSQL from compose.yaml:
 That database is emptied by the tests; never point it at real data.
 """
 
+import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
+from typing import Any
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, StaticPool, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app import models  # noqa: F401  (registers the tables)
+from app.ai_client import AIClient
 from app.config import Settings
-from app.database import Base, make_engine
+from app.database import Base, get_db, make_engine
 from app.main import create_app
 
 TEST_SECRET = "test-secret-key-that-is-at-least-32-characters-long"
@@ -71,3 +76,103 @@ def db(engine: Engine) -> Iterator[Session]:
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
         yield session
+
+
+# --- API tests: the app on the test database, with a fake AI service ---------
+
+
+class FakeAIService:
+    """Stands in for the AI service at the HTTP level, so the real AIClient
+    (request body, headers, error mapping, parsing) is what gets tested.
+
+    Set `answer` to the JSON to return, or `status`/`raw`/`error` to fail.
+    """
+
+    def __init__(self) -> None:
+        self.answer: Any = {"proposals": [], "warnings": []}
+        self.status = 200
+        self.raw: bytes | None = None
+        self.error: Exception | None = None
+        self.requests: list[httpx2.Request] = []
+        # Runs at the moment a request arrives (e.g. to inspect the database).
+        self.on_request: Callable[[], None] | None = None
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        if self.on_request is not None:
+            self.on_request()
+        if self.error is not None:
+            raise self.error
+        if self.raw is not None:
+            return httpx2.Response(self.status, content=self.raw)
+        return httpx2.Response(self.status, json=self.answer)
+
+    @property
+    def last_body(self) -> Any:
+        return json.loads(self.requests[-1].content)
+
+
+AI_TEST_URL = "http://ai.test"
+FIXED_NOW = datetime(2026, 11, 25, 9, 30, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def fake_ai() -> FakeAIService:
+    return FakeAIService()
+
+
+@pytest.fixture
+def api(settings: Settings, engine: Engine, fake_ai: FakeAIService) -> Iterator[TestClient]:
+    """A client for the full API on an empty database with all tables."""
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    def test_db() -> Iterator[Session]:
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    ai_client = AIClient(
+        AI_TEST_URL,
+        TEST_INTERNAL_KEY,
+        timeout=5,
+        transport=httpx2.MockTransport(fake_ai.handle),
+        clock=lambda: FIXED_NOW,
+    )
+    app = create_app(settings, ai_client=ai_client)
+    app.dependency_overrides[get_db] = test_db
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+PASSWORD = "correct horse battery"
+
+
+def register(api: TestClient, email: str = "ada@uni.edu", name: str = "Ada Lovelace") -> None:
+    response = api.post(
+        "/api/v1/auth/register", json={"email": email, "password": PASSWORD, "full_name": name}
+    )
+    assert response.status_code == 201, response.text
+
+
+def sign_in(api: TestClient, email: str = "ada@uni.edu") -> dict[str, str]:
+    """Registers `email` and returns the headers the app sends on every request."""
+    register(api, email)
+    response = api.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    assert response.status_code == 200, response.text
+    return {
+        "Authorization": f"Bearer {response.json()['access_token']}",
+        "X-Timezone": "Europe/Istanbul",
+    }
+
+
+@pytest.fixture
+def ada(api: TestClient) -> dict[str, str]:
+    return sign_in(api, "ada@uni.edu")
+
+
+@pytest.fixture
+def bob(api: TestClient) -> dict[str, str]:
+    return sign_in(api, "bob@uni.edu")
