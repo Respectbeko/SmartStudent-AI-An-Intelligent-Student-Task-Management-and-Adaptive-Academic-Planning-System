@@ -27,6 +27,23 @@ class DateOnlyDeadlineTest {
     )
 
     @Test
+    fun `with due_date the day is kept in every zone, also beyond 12 hours`() {
+        val zones = listOf("Europe/Istanbul", "Asia/Tokyo", "Pacific/Honolulu", "Pacific/Kiritimati", "Pacific/Pago_Pago")
+
+        for (zone in zones) {
+            val task = task(dueNov20SetInIstanbul, dateOnly = true).copy(dueDate = "2026-11-20").toDomain(ZoneId.of(zone))
+            assertEquals(zone, nov20EndOfDay, task.dueAt)
+        }
+    }
+
+    @Test
+    fun `due_date is ignored when the deadline isn't date-only`() {
+        val task = task("2026-11-20T14:00:00Z", dateOnly = false).copy(dueDate = "2026-11-25").toDomain(ZoneId.of("Europe/Istanbul"))
+
+        assertEquals(LocalDateTime.of(2026, 11, 20, 17, 0), task.dueAt)
+    }
+
+    @Test
     fun `date-only deadline keeps its day in every zone within 12 hours of where it was set`() {
         // Tokyo +9 (was 21 Nov 05:59), London +0 (was overdue from 20:59), New York -5, Los Angeles -8,
         // Auckland +13 in November.

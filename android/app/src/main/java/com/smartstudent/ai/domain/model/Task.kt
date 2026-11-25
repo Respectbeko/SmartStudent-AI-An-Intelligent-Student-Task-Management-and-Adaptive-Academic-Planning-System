@@ -19,11 +19,16 @@ data class Task(
     val status: TaskStatus,
     /** True when only the date is known; [dueAt] is then 23:59 of that day and the UI shows no time. */
     val dueDateOnly: Boolean = false,
+    /** Contract v0.4. Null when unknown (e.g. a backend that doesn't send it yet). */
+    val category: TaskCategory? = null,
 )
 
 enum class TaskPriority { LOW, MEDIUM, HIGH }
 
 enum class TaskStatus { TODO, IN_PROGRESS, DONE }
+
+/** The kind of academic task (contract v0.4), as the AI classifies it. */
+enum class TaskCategory { ASSIGNMENT, EXAM, PROJECT, QUIZ, PRESENTATION, OTHER }
 
 /** Sorts by deadline, earliest first, with tasks without a deadline last. */
 val TaskDeadlineOrder: Comparator<Task> = compareBy(nullsLast()) { it.dueAt }
@@ -46,6 +51,11 @@ data class TaskDraft(
     /** Null means date only. Ignored when [dueDate] is null. */
     val dueTime: LocalTime? = null,
     val priority: TaskPriority = TaskPriority.MEDIUM,
+    /**
+     * Contract v0.4. Not editable in the app yet: it's carried from the task or proposal so it survives
+     * a save. Null means "don't send", and the backend keeps its value (or uses `other` on create).
+     */
+    val category: TaskCategory? = null,
 ) {
     val dueAt: LocalDateTime? get() = dueDate?.atTime(dueTime ?: DATE_ONLY_DUE_TIME)
     val dueDateOnly: Boolean get() = dueDate != null && dueTime == null
@@ -61,4 +71,5 @@ fun Task.toDraft(): TaskDraft = TaskDraft(
     dueDate = dueAt?.toLocalDate(),
     dueTime = if (dueAt == null || dueDateOnly) null else dueAt.toLocalTime(),
     priority = priority,
+    category = category,
 )

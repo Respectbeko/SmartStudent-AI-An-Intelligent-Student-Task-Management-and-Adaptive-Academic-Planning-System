@@ -5,6 +5,7 @@ import com.smartstudent.ai.data.AppException
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.data.repository.sampleTasks
 import com.smartstudent.ai.domain.model.Task
+import com.smartstudent.ai.domain.model.TaskCategory
 import com.smartstudent.ai.domain.model.TaskDraft
 import com.smartstudent.ai.domain.model.TaskPriority
 import com.smartstudent.ai.domain.model.toDraft
@@ -214,6 +215,24 @@ class TaskEditViewModelTest {
         assertEquals("Read chapter 8", restored.draft.title)
         assertEquals(tasks[1].course, restored.draft.course)
         assertTrue(restored.hasUnsavedChanges) // still compared with the task as loaded
+    }
+
+    @Test
+    fun `the category survives process death, so a restored form isn't dirty and saves it`() = runTest {
+        val savedState = SavedStateHandle()
+        val exam = tasks[1].copy(category = TaskCategory.EXAM)
+        var saved: TaskDraft? = null
+        val repository = StubTaskRepository(get = { exam }, update = { _, draft -> saved = draft; exam })
+        TaskEditViewModel("2", repository, savedState).onTitleChange(exam.title + "!")
+        TaskEditViewModel("2", repository, savedState).onTitleChange(exam.title) // back to the loaded value
+
+        val restored = TaskEditViewModel("2", repository, savedState)
+
+        assertEquals(TaskCategory.EXAM, restored.uiState.value.draft.category)
+        assertFalse(restored.uiState.value.hasUnsavedChanges)
+        restored.onTitleChange(exam.title + " (resit)")
+        restored.save()
+        assertEquals(TaskCategory.EXAM, saved?.category)
     }
 
     @Test

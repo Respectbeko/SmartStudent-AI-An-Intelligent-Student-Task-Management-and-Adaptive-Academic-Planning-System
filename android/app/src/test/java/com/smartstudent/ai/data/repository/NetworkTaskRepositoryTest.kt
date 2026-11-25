@@ -184,7 +184,7 @@ class NetworkTaskRepositoryTest {
     // --- Writes ---
 
     @Test
-    fun `createTask sends trimmed values, omits blank fields and sends date-only deadlines as 23_59 local`() = runTest {
+    fun `createTask sends trimmed values, omits blank fields and sends date-only deadlines as 23_59 local with due_date`() = runTest {
         enqueue(201, taskJson("7", title = "Essay", dueAt = "2026-11-20T20:59:00Z", dueDateOnly = true))
 
         val created = repository.createTask(
@@ -195,7 +195,7 @@ class NetworkTaskRepositoryTest {
         assertEquals("POST", request.method)
         assertEquals("/api/v1/tasks", request.target)
         assertEquals(
-            """{"title":"Essay","due_at":"2026-11-20T23:59:00+03:00","due_date_only":true,"priority":"high"}""",
+            """{"title":"Essay","due_at":"2026-11-20T23:59:00+03:00","due_date_only":true,"due_date":"2026-11-20","priority":"high"}""",
             request.bodyText(),
         )
         assertEquals("7", created.id)
@@ -211,13 +211,13 @@ class NetworkTaskRepositoryTest {
         assertEquals("PATCH", request.method)
         assertEquals("/api/v1/tasks/1", request.target)
         assertEquals(
-            """{"title":"Essay","due_date_only":false,"priority":"medium","description":null,"course":null,"due_at":null}""",
+            """{"title":"Essay","due_date_only":false,"priority":"medium","description":null,"course":null,"due_at":null,"due_date":null}""",
             request.bodyText(),
         )
     }
 
     @Test
-    fun `updateTask with a timed deadline sends no nulls`() = runTest {
+    fun `updateTask with a timed deadline sends no nulls except a cleared due_date`() = runTest {
         enqueue(200, taskJson("1"))
 
         repository.updateTask(
@@ -226,7 +226,7 @@ class NetworkTaskRepositoryTest {
         )
 
         assertEquals(
-            """{"title":"Essay","description":"Draft","course":"HIST 110","due_at":"2026-11-20T13:00:00+03:00","due_date_only":false,"priority":"medium"}""",
+            """{"title":"Essay","description":"Draft","course":"HIST 110","due_at":"2026-11-20T13:00:00+03:00","due_date_only":false,"priority":"medium","due_date":null}""",
             server.takeRequest().bodyText(),
         )
     }
@@ -272,6 +272,38 @@ class NetworkTaskRepositoryTest {
     }
 
     // --- Cache: writes show on open screens without another request ---
+
+    @Test
+    fun `refreshTasks loads the list even while it's fresh, and the observed list shows the result`() = runTest {
+        enqueue(200, "[${taskJson("1")},${taskJson("2")}]")
+        val lists = collectAll(repository.observeTasks())
+        awaitLast(lists) { it.size == 2 }
+
+        // Still fresh (no time passed), but the student asked: task 2 was deleted and task 3 added on another device.
+        enqueue(200, "[${taskJson("1")},${taskJson("3")}]")
+        repository.refreshTasks()
+
+        awaitLast(lists) { list -> list.map(Task::id) == listOf("1", "3") }
+        assertEquals(2, server.requestCount)
+        assertEquals("/api/v1/tasks", server.takeRequest().target)
+        assertEquals("/api/v1/tasks", server.takeRequest().target)
+    }
+
+    @Test
+    fun `a failed refresh throws an AppException and keeps the cached list`() = runTest {
+        enqueue(200, "[${taskJson("1")},${taskJson("2")}]")
+        val lists = collectAll(repository.observeTasks())
+        awaitLast(lists) { it.size == 2 }
+
+        enqueue(503, """{"detail":"Database is down"}""")
+        val error = expectFailure<AppException.ServiceUnavailable> { repository.refreshTasks() }
+
+        assertEquals("Database is down", error.userMessage)
+        assertEquals(listOf("1", "2"), lists.last().map(Task::id))
+        // The list loaded before is still fresh, so the next screen doesn't ask the backend again.
+        assertEquals(listOf("1", "2"), repository.observeTasks().first().map(Task::id))
+        assertEquals(2, server.requestCount)
+    }
 
     @Test
     fun `writes update an observed list without reloading it`() = runTest {

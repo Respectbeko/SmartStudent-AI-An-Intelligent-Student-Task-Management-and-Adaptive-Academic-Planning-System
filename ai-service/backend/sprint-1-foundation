@@ -1,0 +1,15 @@
+backend/
+├── app/
+│   ├── __init__.py
+│   ├── main.py              # FastAPI entry point and health check
+│   ├── config.py            # Environment settings, database config, and file limits
+│   ├── database.py          # PostgreSQL and SQLAlchemy connection setup
+│   ├── models.py            # Database models (Students, Tasks, ProposedTasks, Availability, Documents)
+│   ├── schemas.py           # Pydantic schemas (v0.2 API Contract: snake_case, UTC ISO-8601)
+│   └── security.py          # Encryption, Bearer Token (JWT), and student data isolation
+├── docs/
+│   └── backend-architecture.md  # Architecture, Data Access & Validation docs (Sprint 1 requirement)
+├── tests/
+│   └── test_health.py
+├── .env.example
+└── requirements.txt

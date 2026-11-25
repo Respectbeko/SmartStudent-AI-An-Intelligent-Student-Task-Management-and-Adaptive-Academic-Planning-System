@@ -35,6 +35,9 @@ class FakeTaskRepository(
         emitAll(tasks)
     }
 
+    /** The data is already in memory, so there's nothing new to load; it only takes as long as a real load. */
+    override suspend fun refreshTasks() = simulateLatency()
+
     override fun observeTask(id: String): Flow<Task?> = flow {
         simulateLatency()
         emitAll(tasks.map { list -> list.firstOrNull { it.id == id } }.distinctUntilChanged())
@@ -68,6 +71,7 @@ class FakeTaskRepository(
         dueDateOnly = draft.dueDateOnly,
         priority = draft.priority,
         status = TaskStatus.TODO,
+        category = draft.category,
     )
 
     override suspend fun updateTask(id: String, draft: TaskDraft): Task = modify(id) {
@@ -78,6 +82,7 @@ class FakeTaskRepository(
             dueAt = draft.dueAt,
             dueDateOnly = draft.dueDateOnly,
             priority = draft.priority,
+            category = draft.category ?: it.category,
         )
     }
 

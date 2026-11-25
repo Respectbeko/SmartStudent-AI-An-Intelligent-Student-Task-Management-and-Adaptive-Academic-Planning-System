@@ -1,0 +1,129 @@
+# SmartStudent AI backend
+
+FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (Draft v0.4).
+
+**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, plus the MCP server for the AI service. Chat comes next.
+
+## Endpoints (under `/api/v1`)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `health` | No auth, no database. |
+| POST | `auth/register` | `201` User · `409` taken email · `422` rules (password 8–128, name 2–100). |
+| POST | `auth/login` | JSON body. `200 {"access_token", "token_type": "bearer", "expires_in": 86400}` · `401` wrong email or password (same answer and timing for both). |
+| GET | `users/me` | The signed-in student. |
+| GET | `tasks?status=&course=` | The student's tasks by `due_at`, no deadline last. |
+| POST | `tasks` | `201` Task. |
+| GET / PATCH / DELETE | `tasks/{id}` | `404` for unknown, malformed or another student's ids. DELETE is `204`. |
+| POST | `tasks/extract` | `{"text"}` → the AI service → stored proposals (24 h). `{"document_id"}`: `404`/`409`, and `503` for a ready document until Sprint 4. `503` whenever the AI service fails. |
+| POST | `tasks/proposals/confirm` | The student's edited fields, all or nothing: `404` unknown or not theirs, `409` already added, `410` expired. `201` with the tasks in request order. |
+
+Every endpoint except `health`, `auth/register` and `auth/login` needs `Authorization: Bearer <token>`; a missing, invalid or expired token (or one of a deleted account) is `401`, never `403`.
+
+### AI service
+
+`tasks/extract` calls `POST {AI_SERVICE_URL}/internal/v1/extract-tasks` with the `X-Internal-API-Key` header and `{"student_id", "message", "timezone", "current_time_utc"}`, and reads `{"proposals": [...], "warnings": [...]}` (agreed on issue #9). `app/ai_client.py` treats the answer as untrusted: categories and priorities are lower-cased (unknown → `other`/`medium`), a deadline is a valid `due_date` (date only, 23:59 in `X-Timezone`) or a `due_at` with an offset, anything else is no deadline plus a warning, texts are cut to the API limits, and `source_document_id` is ignored for text. A failure of any kind (down, slower than `AI_TIMEOUT_SECONDS`, an error status, an unreadable answer) is a `503` with a student-readable `detail`, and nothing is saved. At most `AI_MAX_CONCURRENT_CALLS` (8) AI calls run at once; more get the same `503` at once, and no database connection is held while the AI works.
+
+### MCP server (AI service → backend)
+
+The AI service's MCP client reads the student's tasks over MCP streamable HTTP at `POST /internal/v1/mcp` (stateless, JSON responses; not part of the app's API). Agreed on issue #9:
+
+| Tool | Does |
+|---|---|
+| `list_tasks(status?, course?, limit?)` | The student's tasks in the REST `Task` shape, soonest deadline first, plus `total`. |
+| `get_task(task_id)` | One of the student's tasks. Another student's or an unknown id is the same tool error. |
+
+Both are read only. There are no tools that create, change or delete anything: new tasks come back as proposals in the AI service's answer (`extract-tasks`, later `chat`), which the backend stores and the student confirms in the app; changes and deletes are only suggested in the reply text.
+
+Headers, set by the AI service's code from the backend's request, never by the model:
+
+- `X-Internal-API-Key`: required; missing or wrong is `401` before any tool runs.
+- `X-Student-ID`: required, the student the call acts for; not a UUID is `400`, an unknown student a tool error.
+
+No tool takes a `student_id` argument, so a prompt injection can't make the model read another student's tasks. The client needs `mcp` 1.8 or later (streamable HTTP).
+
+## Setup
+
+Python 3.11 or later. Run everything from `backend/`.
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+pip install -r requirements-dev.txt
+
+cp .env.example .env          # then set SECRET_KEY and INTERNAL_API_KEY (the file explains how)
+docker compose up -d          # local PostgreSQL on 127.0.0.1:5432
+alembic upgrade head          # create the tables
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+- Health check: <http://localhost:8000/api/v1/health> → `{"status": "ok"}`
+- API docs (not in production): <http://localhost:8000/api/v1/docs>
+- From the Android emulator: `http://10.0.2.2:8000/api/v1/`. `--host 0.0.0.0` is needed for that.
+
+The server refuses to start without `DATABASE_URL`, `SECRET_KEY` and `INTERNAL_API_KEY`; each secret must be at least 32 random characters. There are no default secrets in the code, so a missing setting can't fall back to a value that is public on GitHub.
+
+In code, use `from app.config import settings` (`settings.SECRET_KEY`, `settings.ACCESS_TOKEN_EXPIRE_MINUTES`, …) and `from app.database import get_db, SessionLocal, engine`. All of them are created on first use, not at import, so tests can import any module without a `.env`.
+
+## Tests
+
+```bash
+pytest
+```
+
+By default the database tests use in-memory SQLite, so no PostgreSQL is needed. To run them on PostgreSQL, point `TEST_DATABASE_URL` at an empty database that the tests may wipe:
+
+```bash
+docker compose exec db createdb -U smartstudent smartstudent_test
+TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@localhost:5432/smartstudent_test pytest
+```
+
+## Layout
+
+```
+backend/
+  app/
+    main.py        create_app(): the FastAPI app, routers under /api/v1
+    routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm),
+                   mcp_server.py (MCP tools for the AI service, /internal/v1/mcp)
+    security.py    Argon2 passwords, JWT access tokens, get_current_student
+    ai_client.py   the AI service client (extract-tasks) and its answer checks
+    config.py      Settings from the environment / .env
+    errors.py      422 bodies with messages for students
+    database.py    engine, sessions (get_db), Base, UTCDateTime
+    models.py      Student, Task, ProposedTask, Availability, Document and the enums
+    schemas/       request and response bodies (user, task, proposal, chat)
+    deadlines.py   date-only deadlines and PATCH rules (pure functions)
+    timezones.py   X-Timezone header → ZoneInfo (RequestZone dependency)
+  migrations/      Alembic; one file per schema change
+  tests/
+```
+
+## Rules from the contract that the code enforces
+
+- **Enums** are lower-case, exactly as in the contract: status `todo | in_progress | done`, priority `low | medium | high`, category `assignment | exam | project | quiz | presentation | other`. They're stored as text with a CHECK constraint, not as PostgreSQL ENUM types, so adding a value is a simple migration.
+- **Timestamps** are always time-zone-aware UTC and are serialized with `Z`. A naive `datetime` is refused when it's saved, and a request timestamp without an offset is a `422`.
+- **Deadlines** (contract section "Deadlines"): a deadline has a date and time, a date only, or none. For a date-only deadline, `due_date` is the source of truth, and `due_at` is 23:59 that day in the request's `X-Timezone` (never the server's zone). The database rejects any other combination (`ck_*_deadline_shape`). `app/deadlines.py` has the create and PATCH rules. A PATCH that sends a new `due_at` for a date-only task uses it; it never silently keeps the stored day.
+- **PATCH**: only the fields that are sent change, and `null` clears `description`, `course`, `due_at` and `due_date` (`TaskUpdate.changes()`). `null` for any other field is a `422`.
+- **X-Timezone**: a missing or unknown zone falls back to UTC.
+- **Emails** are stored lower-cased and are unique. Passwords are 8–128 characters and are never trimmed. Names are 2–100 characters.
+- **Students only see their own data**: every table has a `student_id`, and deleting a student deletes their rows. The API calls the account "User" (`users/me`), but the internal names (`Student`, `student_id`) never appear in the JSON.
+- **Proposals** (`proposed_tasks`) record `expires_at`, plus `confirmed_at` once they're confirmed, so each one can be confirmed only once. `proposal.is_confirmed` works in Python and in queries.
+- **Tasks** have `estimated_minutes` (5–1440, default 60) for the study planner. It's an extra JSON field that isn't in the contract yet; the app ignores it.
+- **Availability** (`availabilities`): weekly slots, `day_of_week` 0 (Monday) to 6, with `"HH:MM"` start and end times in UTC. The database checks the ranges.
+- **Documents** (`documents`): `content_type` is the MIME type, `status` is `processing | ready | failed` (contract values), and there are `page_count` and `error_message`. `file_path` stays server-side.
+- **Errors**: `422` keeps FastAPI's `{"detail": [{"loc", "msg", "type"}]}` shape, because the app joins the `msg` values and shows them. `app/errors.py` writes each `msg` for a student (for example "Password must have at least 8 characters.") and leaves out `input`, so a rejected password is never echoed back. Write `HTTPException` details for students too.
+- **Sign-in** accepts any password up to 1024 characters, so a wrong one always gets `401` ("Wrong email or password" in the app), never a `422`.
+- **Passwords** are hashed with Argon2 (argon2-cffi), which, unlike bcrypt, has no 72-byte limit. Tokens are HS256 JWTs (PyJWT) with `sub`, `iat` and `exp`; a token without `exp` is refused.
+- **Chat** (`schemas/chat.py`, endpoint in a later sprint): `message` is at most 2000 characters after trimming (`422` above that). `conversation_id` isn't parsed as a UUID, so an unknown one gets the agreed `404`. `client_message_id` marks retries of the same message. An assistant reply may have empty `content` only when it proposes tasks; otherwise it gets a fallback text, because the app treats an empty reply as an error.
+- **`tasks/extract`** uses the contract names: `{"text"}` or `{"document_id"}` → `{"proposed_tasks", "warnings"}`.
+
+## Schema changes
+
+Change `app/models.py`, then:
+
+```bash
+alembic revision --autogenerate -m "short description"
+```
+
+Read the generated file before committing it. Autogenerate on SQLite writes boolean defaults as `sa.text('0')`, which PostgreSQL rejects; use `sa.false()` instead. `tests/test_migrations.py` fails if the migrations and the models drift apart.
