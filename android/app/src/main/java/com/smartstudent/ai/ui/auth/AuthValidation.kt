@@ -7,6 +7,8 @@ package com.smartstudent.ai.ui.auth
 object AuthLimits {
     const val PASSWORD_MIN = 8
     const val PASSWORD_MAX = 128
+    /** Matches the backend's `full_name` rule (Person J, 2026-11-24). */
+    const val NAME_MIN = 2
     const val NAME_MAX = 100
     const val EMAIL_MAX = 254
 
@@ -16,7 +18,7 @@ object AuthLimits {
 
 enum class EmailError { REQUIRED, INVALID }
 enum class PasswordError { REQUIRED, TOO_SHORT, TOO_LONG }
-enum class NameError { REQUIRED, TOO_LONG }
+enum class NameError { REQUIRED, TOO_SHORT, TOO_LONG }
 
 data class SignInErrors(val email: EmailError? = null, val password: PasswordError? = null) {
     val hasErrors: Boolean get() = email != null || password != null
@@ -52,6 +54,7 @@ fun validateSignIn(email: String, password: String) = SignInErrors(
 fun validateRegister(fullName: String, email: String, password: String) = RegisterErrors(
     name = when {
         fullName.isBlank() -> NameError.REQUIRED
+        fullName.trim().length < AuthLimits.NAME_MIN -> NameError.TOO_SHORT
         fullName.trim().length > AuthLimits.NAME_MAX -> NameError.TOO_LONG
         else -> null
     },

@@ -1,6 +1,7 @@
 package com.smartstudent.ai.data.remote
 
 import com.smartstudent.ai.data.remote.dto.ConfirmedProposalDto
+import com.smartstudent.ai.data.remote.dto.TaskCategoryDto
 import com.smartstudent.ai.data.remote.dto.TaskCreateRequest
 import com.smartstudent.ai.data.remote.dto.TaskDto
 import com.smartstudent.ai.data.remote.dto.TaskPriorityDto
@@ -9,6 +10,7 @@ import com.smartstudent.ai.data.remote.dto.TaskUpdateRequest
 import com.smartstudent.ai.domain.model.ConfirmedProposal
 import com.smartstudent.ai.domain.model.DATE_ONLY_DUE_TIME
 import com.smartstudent.ai.domain.model.Task
+import com.smartstudent.ai.domain.model.TaskCategory
 import com.smartstudent.ai.domain.model.TaskDraft
 import com.smartstudent.ai.domain.model.TaskPriority
 import com.smartstudent.ai.domain.model.TaskStatus
@@ -18,6 +20,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -32,8 +35,21 @@ fun formatLocalAsInstant(local: LocalDateTime, zone: ZoneId): String =
     local.atZone(zone).toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 
 /**
- * Reads a wire `due_at` into local time. Every DTO with a deadline (tasks, and later proposed tasks)
- * must go through here rather than [parseInstantToLocal].
+ * Reads a wire deadline into local time. Every DTO with a deadline (tasks and proposed tasks) must go
+ * through here rather than [parseInstantToLocal]. Null when there is no deadline.
+ *
+ * Since v0.4 a date-only deadline also carries `due_date`, which is used as is (23:59 that day here), so
+ * the day can't shift. Without it (an older backend), the day comes from `due_at` through [parseDueAt].
+ * A `due_date` that isn't "YYYY-MM-DD" throws `DateTimeParseException`, which `apiCall` maps to `Server`.
+ */
+fun parseDeadline(dueAt: String?, dueDate: String?, dateOnly: Boolean, zone: ZoneId): LocalDateTime? = when {
+    dateOnly && dueDate != null -> LocalDate.parse(dueDate).atTime(DATE_ONLY_DUE_TIME)
+    dueAt != null -> parseDueAt(dueAt, dateOnly, zone)
+    else -> null
+}
+
+/**
+ * Reads a wire `due_at` into local time (the fallback of [parseDeadline] when there's no `due_date`).
  *
  * A date-only deadline is 23:59 in the zone where it was set (contract v0.3). Converted to another zone,
  * that instant lands on another time, and from about UTC+3 → UTC+9 on the next day: "due 20 Nov" set in
@@ -51,16 +67,38 @@ fun parseDueAt(isoDateTime: String, dateOnly: Boolean, zone: ZoneId): LocalDateT
 internal fun dateOnlyDeadlineNear(local: LocalDateTime): LocalDateTime =
     local.plusMinutes(1).minusHours(12).toLocalDate().atTime(DATE_ONLY_DUE_TIME)
 
-fun TaskDto.toDomain(zone: ZoneId = ZoneId.systemDefault()): Task = Task(
-    id = id,
-    title = title,
-    course = course.orEmpty(),
-    description = description.orEmpty(),
-    dueAt = dueAt?.let { parseDueAt(it, dueDateOnly, zone) },
-    priority = priority.toDomain(),
-    status = status.toDomain(),
-    dueDateOnly = dueAt != null && dueDateOnly,
-)
+fun TaskDto.toDomain(zone: ZoneId = ZoneId.systemDefault()): Task {
+    val deadline = parseDeadline(dueAt, dueDate, dueDateOnly, zone)
+    return Task(
+        id = id,
+        title = title,
+        course = course.orEmpty(),
+        description = description.orEmpty(),
+        dueAt = deadline,
+        priority = priority.toDomain(),
+        status = status.toDomain(),
+        dueDateOnly = deadline != null && dueDateOnly,
+        category = category?.toDomain(),
+    )
+}
+
+fun TaskCategoryDto.toDomain(): TaskCategory = when (this) {
+    TaskCategoryDto.ASSIGNMENT -> TaskCategory.ASSIGNMENT
+    TaskCategoryDto.EXAM -> TaskCategory.EXAM
+    TaskCategoryDto.PROJECT -> TaskCategory.PROJECT
+    TaskCategoryDto.QUIZ -> TaskCategory.QUIZ
+    TaskCategoryDto.PRESENTATION -> TaskCategory.PRESENTATION
+    TaskCategoryDto.OTHER -> TaskCategory.OTHER
+}
+
+fun TaskCategory.toDto(): TaskCategoryDto = when (this) {
+    TaskCategory.ASSIGNMENT -> TaskCategoryDto.ASSIGNMENT
+    TaskCategory.EXAM -> TaskCategoryDto.EXAM
+    TaskCategory.PROJECT -> TaskCategoryDto.PROJECT
+    TaskCategory.QUIZ -> TaskCategoryDto.QUIZ
+    TaskCategory.PRESENTATION -> TaskCategoryDto.PRESENTATION
+    TaskCategory.OTHER -> TaskCategoryDto.OTHER
+}
 
 fun TaskPriorityDto.toDomain(): TaskPriority = when (this) {
     TaskPriorityDto.LOW -> TaskPriority.LOW
@@ -94,7 +132,10 @@ fun TaskDraft.toCreateRequest(zone: ZoneId = ZoneId.systemDefault()): TaskCreate
     course = course.trim().ifEmpty { null },
     dueAt = dueAt?.let { formatLocalAsInstant(it, zone) },
     dueDateOnly = dueDateOnly,
+    // v0.4: the day itself, so the backend computes 23:59 in X-Timezone and the day never shifts.
+    dueDate = if (dueDateOnly) dueDate?.toString() else null,
     priority = priority.toDto(),
+    category = category?.toDto(),
 )
 
 /** The create fields plus the proposal id. `ContractJsonTest` checks the two field lists stay the same. */
@@ -106,7 +147,9 @@ fun ConfirmedProposal.toDto(zone: ZoneId = ZoneId.systemDefault()): ConfirmedPro
         course = it.course,
         dueAt = it.dueAt,
         dueDateOnly = it.dueDateOnly,
+        dueDate = it.dueDate,
         priority = it.priority,
+        category = it.category,
     )
 }
 
@@ -115,6 +158,9 @@ enum class ClearableTaskField(val wireName: String) {
     DESCRIPTION("description"),
     COURSE("course"),
     DUE_AT("due_at"),
+
+    /** v0.4: cleared whenever the deadline isn't date-only, so no stale day stays behind. */
+    DUE_DATE("due_date"),
 }
 
 /**
@@ -141,6 +187,7 @@ fun TaskDraft.toPatchBody(zone: ZoneId = ZoneId.systemDefault(), json: Json = Ne
             if (values.description == null) add(ClearableTaskField.DESCRIPTION)
             if (values.course == null) add(ClearableTaskField.COURSE)
             if (values.dueAt == null) add(ClearableTaskField.DUE_AT)
+            if (values.dueDate == null) add(ClearableTaskField.DUE_DATE)
         },
     )
 }

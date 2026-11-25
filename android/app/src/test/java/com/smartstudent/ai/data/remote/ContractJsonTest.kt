@@ -13,9 +13,11 @@ import com.smartstudent.ai.data.remote.dto.JobStatusDto
 import com.smartstudent.ai.data.remote.dto.JobTypes
 import com.smartstudent.ai.data.remote.dto.ProposedTaskDto
 import com.smartstudent.ai.data.remote.dto.StudyPlanDto
+import com.smartstudent.ai.data.remote.dto.TaskCategoryDto
 import com.smartstudent.ai.data.remote.dto.TaskCreateRequest
 import com.smartstudent.ai.data.remote.dto.TaskDto
 import com.smartstudent.ai.data.remote.dto.TaskExtractRequest
+import com.smartstudent.ai.data.remote.dto.TaskExtractResponse
 import com.smartstudent.ai.data.remote.dto.TaskPriorityDto
 import com.smartstudent.ai.data.remote.dto.TaskStatusDto
 import com.smartstudent.ai.data.remote.dto.TaskUpdateRequest
@@ -24,10 +26,14 @@ import com.smartstudent.ai.data.repository.sampleTasks
 import com.smartstudent.ai.domain.model.TaskDeadlineOrder
 import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.domain.model.ConfirmedProposal
+import com.smartstudent.ai.domain.model.TaskCategory
 import com.smartstudent.ai.domain.model.TaskDraft
+import com.smartstudent.ai.domain.model.toDraft
 import com.smartstudent.ai.domain.model.TaskPriority
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -110,7 +116,81 @@ class ContractJsonTest {
         val created = json.encodeToJsonElement(draft.toCreateRequest(istanbul)).jsonObject
 
         assertEquals(created, JsonObject(confirmed - "proposal_id"))
-        assertEquals(created, draft.toPatchBody(istanbul))
+        // A timed deadline also clears any due_date left from an earlier date-only deadline (v0.4).
+        assertEquals(JsonObject(created + ("due_date" to JsonNull)), draft.toPatchBody(istanbul))
+    }
+
+    @Test
+    fun `v0_4 date-only deadline sends due_date on create, update and confirm`() {
+        val draft = TaskDraft(title = "Essay", dueDate = LocalDate.of(2026, 12, 1), category = TaskCategory.ASSIGNMENT)
+
+        val created = json.encodeToJsonElement(draft.toCreateRequest(istanbul)).jsonObject
+        assertEquals(JsonPrimitive("2026-12-01"), created["due_date"])
+        assertEquals(JsonPrimitive(true), created["due_date_only"])
+        assertEquals(JsonPrimitive("2026-12-01T23:59:00+03:00"), created["due_at"])
+        assertEquals(JsonPrimitive("assignment"), created["category"])
+
+        assertEquals(JsonPrimitive("2026-12-01"), draft.toPatchBody(istanbul)["due_date"])
+        val confirmed = json.encodeToJsonElement(ConfirmedProposal("pt1", draft).toDto(istanbul)).jsonObject
+        assertEquals(created, JsonObject(confirmed - "proposal_id"))
+    }
+
+    @Test
+    fun `v0_4 removing the deadline clears due_at and due_date`() {
+        val body = TaskDraft(title = "Essay").toPatchBody(istanbul)
+
+        assertEquals(JsonNull, body["due_at"])
+        assertEquals(JsonNull, body["due_date"])
+        assertEquals(JsonPrimitive(false), body["due_date_only"])
+    }
+
+    @Test
+    fun `v0_4 due_date wins over due_at, so the day never shifts`() {
+        // due_at says 23:59 in Istanbul; read in Hawaii (13 h behind) the old rule would give the day before.
+        val body = """{"id":"10","title":"Essay","due_at":"2026-12-01T20:59:00Z","due_date_only":true,
+            "due_date":"2026-12-01","created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:00:00Z"}"""
+
+        val task = json.decodeFromString<TaskDto>(body).toDomain(ZoneId.of("Pacific/Honolulu"))
+
+        assertEquals(LocalDateTime.of(2026, 12, 1, 23, 59), task.dueAt)
+        assertTrue(task.dueDateOnly)
+    }
+
+    @Test
+    fun `v0_4 category decodes, unknown or missing category is null and not sent back`() {
+        fun decode(category: String) = json.decodeFromString<TaskDto>(
+            """{"id":"1","title":"Midterm",$category"created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:00:00Z"}""",
+        ).toDomain(istanbul)
+
+        assertEquals(TaskCategory.EXAM, decode(""""category":"exam",""").category)
+        assertNull(decode(""""category":"lab_session",""").category)
+        val missing = decode("")
+        assertNull(missing.category)
+        assertFalse("category" in json.encodeToJsonElement(missing.toCreateRequest(istanbul)).jsonObject)
+        assertFalse("category" in missing.toDraft().toPatchBody(istanbul))
+    }
+
+    @Test
+    fun `v0_4 category wire values match the contract`() {
+        assertEquals(
+            listOf("assignment", "exam", "project", "quiz", "presentation", "other"),
+            TaskCategoryDto.entries.map { json.encodeToString(it).trim('"') },
+        )
+        assertEquals(TaskCategory.entries.map { it.name }, TaskCategoryDto.entries.map { it.toDomain().name })
+    }
+
+    @Test
+    fun `v0_4 proposal and extract response carry category, due_date and warnings`() {
+        val response = json.decodeFromString<TaskExtractResponse>(
+            """{"proposed_tasks":[{"id":"pt3","title":"Quiz 2","due_at":"2026-12-01T20:59:00Z","due_date_only":true,
+               "due_date":"2026-12-01","category":"quiz","priority":"high"}],"warnings":["No date found for 1 item"]}""",
+        )
+
+        val proposal = response.proposedTasks.single()
+        assertEquals("2026-12-01", proposal.dueDate)
+        assertEquals(TaskCategoryDto.QUIZ, proposal.category)
+        assertEquals(listOf("No date found for 1 item"), response.warnings)
+        assertEquals(emptyList<String>(), json.decodeFromString<TaskExtractResponse>("""{"proposed_tasks":[]}""").warnings)
     }
 
     @Test

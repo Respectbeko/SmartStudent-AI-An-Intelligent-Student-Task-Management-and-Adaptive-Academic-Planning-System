@@ -30,6 +30,8 @@ data class ProposedTask(
     val priority: TaskPriority = TaskPriority.MEDIUM,
     /** The passage the AI based the proposal on. */
     val evidence: String? = null,
+    /** Contract v0.4: the AI's classification, kept when the student confirms. */
+    val category: TaskCategory? = null,
 )
 
 /** An assistant reply from the backend chat endpoint. */
@@ -49,6 +51,7 @@ fun ProposedTask.toDraft(): TaskDraft = TaskDraft(
     dueDate = dueAt?.toLocalDate(),
     dueTime = if (dueAt == null || dueDateOnly) null else dueAt.toLocalTime(),
     priority = priority,
+    category = category,
 )
 
 /** A proposal the student accepted, with their edits applied (contract `ConfirmedProposal`). */

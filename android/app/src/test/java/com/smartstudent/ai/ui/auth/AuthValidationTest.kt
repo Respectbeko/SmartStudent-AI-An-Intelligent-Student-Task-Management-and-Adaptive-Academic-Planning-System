@@ -33,6 +33,8 @@ class AuthValidationTest {
         assertNull(validateRegister("Ada", "ada@uni.edu", "x".repeat(AuthLimits.PASSWORD_MIN)).password)
         assertEquals(PasswordError.TOO_LONG, validateRegister("Ada", "ada@uni.edu", "x".repeat(AuthLimits.PASSWORD_MAX + 1)).password)
         assertEquals(NameError.TOO_LONG, validateRegister("x".repeat(AuthLimits.NAME_MAX + 1), "ada@uni.edu", "secret-pass").name)
+        assertEquals(NameError.TOO_SHORT, validateRegister(" A ", "ada@uni.edu", "secret-pass").name)
+        assertNull(validateRegister("Al", "ada@uni.edu", "secret-pass").name)
         assertFalse(validateRegister(" Ada ", "ada@uni.edu", "secret-pass").hasErrors)
     }
 

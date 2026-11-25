@@ -88,6 +88,9 @@ internal fun NameField(value: String, onValueChange: (String) -> Unit, error: Na
             {
                 when (it) {
                     NameError.REQUIRED -> Text(stringResource(R.string.auth_error_name_required))
+                    NameError.TOO_SHORT -> Text(
+                        pluralStringResource(R.plurals.auth_error_name_too_short, AuthLimits.NAME_MIN, AuthLimits.NAME_MIN),
+                    )
                     NameError.TOO_LONG -> Text(tooLong(AuthLimits.NAME_MAX))
                 }
             }

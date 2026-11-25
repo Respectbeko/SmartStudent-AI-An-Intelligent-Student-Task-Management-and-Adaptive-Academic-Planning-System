@@ -10,6 +10,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.toRoute
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.di.appContainer
+import com.smartstudent.ai.domain.model.TaskCategory
 import com.smartstudent.ai.domain.model.TaskDraft
 import com.smartstudent.ai.domain.model.TaskPriority
 import com.smartstudent.ai.domain.model.toDraft
@@ -174,6 +175,7 @@ private const val KEY_DESCRIPTION = "draft.description"
 private const val KEY_DUE_DATE = "draft.dueDate"
 private const val KEY_DUE_TIME = "draft.dueTime"
 private const val KEY_PRIORITY = "draft.priority"
+private const val KEY_CATEGORY = "draft.category"
 
 private fun SavedStateHandle.saveDraft(draft: TaskDraft) {
     this[KEY_TITLE] = draft.title
@@ -182,6 +184,7 @@ private fun SavedStateHandle.saveDraft(draft: TaskDraft) {
     this[KEY_DUE_DATE] = draft.dueDate?.toString()
     this[KEY_DUE_TIME] = draft.dueTime?.toString()
     this[KEY_PRIORITY] = draft.priority.name
+    this[KEY_CATEGORY] = draft.category?.name
 }
 
 private fun SavedStateHandle.restoreDraft(): TaskDraft? {
@@ -193,5 +196,6 @@ private fun SavedStateHandle.restoreDraft(): TaskDraft? {
         dueDate = get<String>(KEY_DUE_DATE)?.let(LocalDate::parse),
         dueTime = get<String>(KEY_DUE_TIME)?.let(LocalTime::parse),
         priority = TaskPriority.entries.firstOrNull { it.name == get<String>(KEY_PRIORITY) } ?: TaskPriority.MEDIUM,
+        category = TaskCategory.entries.firstOrNull { it.name == get<String>(KEY_CATEGORY) },
     )
 }

@@ -6,8 +6,10 @@ import kotlinx.serialization.Serializable
 // Wire format agreed with the backend: see docs/api-contract.md (repo root).
 // All timestamps are ISO-8601 strings with a UTC offset, e.g. "2026-11-20T23:59:00Z".
 //
-// Deadlines (contract v0.3 proposal): `due_at` is null when a task has no deadline. When the student
-// gave only a date, `due_date_only` is true and `due_at` is 23:59 of that day in the student's time zone.
+// Deadlines: `due_at` is null when a task has no deadline. When the student gave only a date,
+// `due_date_only` is true, `due_date` is that date ("YYYY-MM-DD", v0.4) and `due_at` is 23:59 of that day
+// in the student's time zone. The app reads and sends `due_date` for date-only deadlines, so the day never
+// shifts between time zones.
 
 @Serializable
 enum class TaskPriorityDto {
@@ -27,6 +29,17 @@ enum class TaskStatusDto {
     val wireValue: String get() = serializer().descriptor.getElementName(ordinal)
 }
 
+/** v0.4: the kind of academic task, as Person Z's extraction classifies it. */
+@Serializable
+enum class TaskCategoryDto {
+    @SerialName("assignment") ASSIGNMENT,
+    @SerialName("exam") EXAM,
+    @SerialName("project") PROJECT,
+    @SerialName("quiz") QUIZ,
+    @SerialName("presentation") PRESENTATION,
+    @SerialName("other") OTHER,
+}
+
 @Serializable
 data class TaskDto(
     val id: String,
@@ -37,8 +50,12 @@ data class TaskDto(
     @SerialName("due_at") val dueAt: String? = null,
     /** v0.3: true when only the date matters (see the file comment). */
     @SerialName("due_date_only") val dueDateOnly: Boolean = false,
+    /** v0.4: the date of a date-only deadline, "YYYY-MM-DD". Wins over [dueAt] when [dueDateOnly] is true. */
+    @SerialName("due_date") val dueDate: String? = null,
     val priority: TaskPriorityDto = TaskPriorityDto.MEDIUM,
     val status: TaskStatusDto = TaskStatusDto.TODO,
+    /** v0.4. Null when missing or unknown to this app version. */
+    val category: TaskCategoryDto? = null,
     @SerialName("created_at") val createdAt: String,
     @SerialName("updated_at") val updatedAt: String,
 )
@@ -51,7 +68,11 @@ data class TaskCreateRequest(
     val course: String? = null,
     @SerialName("due_at") val dueAt: String? = null,
     @SerialName("due_date_only") val dueDateOnly: Boolean = false,
+    /** v0.4: set exactly when [dueDateOnly] is true. */
+    @SerialName("due_date") val dueDate: String? = null,
     val priority: TaskPriorityDto = TaskPriorityDto.MEDIUM,
+    /** v0.4: omitted when unknown; the backend then uses `other`. */
+    val category: TaskCategoryDto? = null,
 )
 
 /**
@@ -65,6 +86,8 @@ data class TaskUpdateRequest(
     val course: String? = null,
     @SerialName("due_at") val dueAt: String? = null,
     @SerialName("due_date_only") val dueDateOnly: Boolean? = null,
+    @SerialName("due_date") val dueDate: String? = null,
     val priority: TaskPriorityDto? = null,
     val status: TaskStatusDto? = null,
+    val category: TaskCategoryDto? = null,
 )
