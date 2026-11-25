@@ -2,7 +2,7 @@
 
 FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (Draft v0.4).
 
-**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals. Chat and MCP come next.
+**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, plus the MCP server for the AI service. Chat comes next.
 
 ## Endpoints (under `/api/v1`)
 
@@ -23,6 +23,24 @@ Every endpoint except `health`, `auth/register` and `auth/login` needs `Authoriz
 ### AI service
 
 `tasks/extract` calls `POST {AI_SERVICE_URL}/internal/v1/extract-tasks` with the `X-Internal-API-Key` header and `{"student_id", "message", "timezone", "current_time_utc"}`, and reads `{"proposals": [...], "warnings": [...]}` (agreed on issue #9). `app/ai_client.py` treats the answer as untrusted: categories and priorities are lower-cased (unknown → `other`/`medium`), a deadline is a valid `due_date` (date only, 23:59 in `X-Timezone`) or a `due_at` with an offset, anything else is no deadline plus a warning, texts are cut to the API limits, and `source_document_id` is ignored for text. A failure of any kind (down, slower than `AI_TIMEOUT_SECONDS`, an error status, an unreadable answer) is a `503` with a student-readable `detail`, and nothing is saved. At most `AI_MAX_CONCURRENT_CALLS` (8) AI calls run at once; more get the same `503` at once, and no database connection is held while the AI works.
+
+### MCP server (AI service → backend)
+
+The AI service's MCP client reads the student's tasks over MCP streamable HTTP at `POST /internal/v1/mcp` (stateless, JSON responses; not part of the app's API). Agreed on issue #9:
+
+| Tool | Does |
+|---|---|
+| `list_tasks(status?, course?, limit?)` | The student's tasks in the REST `Task` shape, soonest deadline first, plus `total`. |
+| `get_task(task_id)` | One of the student's tasks. Another student's or an unknown id is the same tool error. |
+
+Both are read only. There are no tools that create, change or delete anything: new tasks come back as proposals in the AI service's answer (`extract-tasks`, later `chat`), which the backend stores and the student confirms in the app; changes and deletes are only suggested in the reply text.
+
+Headers, set by the AI service's code from the backend's request, never by the model:
+
+- `X-Internal-API-Key`: required; missing or wrong is `401` before any tool runs.
+- `X-Student-ID`: required, the student the call acts for; not a UUID is `400`, an unknown student a tool error.
+
+No tool takes a `student_id` argument, so a prompt injection can't make the model read another student's tasks. The client needs `mcp` 1.8 or later (streamable HTTP).
 
 ## Setup
 
@@ -66,7 +84,8 @@ TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@localhost:5432/
 backend/
   app/
     main.py        create_app(): the FastAPI app, routers under /api/v1
-    routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm)
+    routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm),
+                   mcp_server.py (MCP tools for the AI service, /internal/v1/mcp)
     security.py    Argon2 passwords, JWT access tokens, get_current_student
     ai_client.py   the AI service client (extract-tasks) and its answer checks
     config.py      Settings from the environment / .env
