@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
@@ -88,13 +89,33 @@ class TaskListRefreshTest {
         rule.runOnIdle { assertTrue(message.fetchSemanticsNode().boundsInRoot == before) }
     }
 
-    @Test
-    fun talkBackCanRefreshThroughACustomAction() {
-        setContent()
+    /**
+     * Runs the "Refresh tasks" action on the node TalkBack focuses for [text]. TalkBack's actions menu lists only the
+     * focused node's actions, and it focuses merged nodes (cards, the empty message), never the bare list container.
+     */
+    private fun refreshThroughTalkBackOn(text: String) {
         val label = string(R.string.tasks_refresh)
-
-        val node = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)).fetchSemanticsNode()
+        val focusable = SemanticsMatcher("TalkBack focuses it") { it.config.isMergingSemanticsOfDescendants }
+        val node = rule.onNode(hasText(text) and focusable and SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions))
+            .fetchSemanticsNode()
         rule.runOnIdle { node.config[SemanticsActions.CustomActions].single { it.label == label }.action() }
+    }
+
+    @Test
+    fun talkBackCanRefreshFromATaskCard() {
+        setContent()
+
+        refreshThroughTalkBackOn(tasks.first().title)
+
+        rule.runOnIdle { assertEquals(1, refreshes) }
+    }
+
+    @Test
+    fun talkBackCanRefreshFromTheEmptyMessage() {
+        state = TaskListUiState(tasks = UiState.Empty)
+        setContent()
+
+        refreshThroughTalkBackOn(string(R.string.tasks_empty))
 
         rule.runOnIdle { assertEquals(1, refreshes) }
     }

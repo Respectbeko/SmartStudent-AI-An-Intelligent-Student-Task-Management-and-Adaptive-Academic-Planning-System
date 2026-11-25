@@ -111,13 +111,15 @@ fun TaskListScreen(
                 emptyMessage = emptyMessage,
                 onRetry = onRetry,
             ) { tasks ->
+                // TalkBack users can't easily pull, so the list offers the same refresh as an action. It goes on the
+                // nodes TalkBack focuses (each card, the empty message): its actions menu lists only the focused node's
+                // actions, and it never focuses the list container, which has no text and isn't clickable.
+                val refreshAction = Modifier.semantics {
+                    customActions = listOf(CustomAccessibilityAction(refreshLabel) { onRefresh(); true })
+                }
                 PullToRefreshBox(
                     isRefreshing = state.isRefreshing,
                     onRefresh = onRefresh,
-                    // TalkBack users can't easily pull, so the list offers the same refresh as an action.
-                    modifier = Modifier.semantics {
-                        customActions = listOf(CustomAccessibilityAction(refreshLabel) { onRefresh(); true })
-                    },
                 ) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -127,10 +129,16 @@ fun TaskListScreen(
                     ) {
                         if (tasks.isEmpty()) {
                             // fillParentMaxSize leaves out the content padding, so the message fills the list exactly and nothing scrolls.
-                            item(key = "empty") { MessageView(emptyMessage, Modifier.fillParentMaxSize()) }
+                            item(key = "empty") {
+                                MessageView(
+                                    emptyMessage,
+                                    // Merging makes the message one node that TalkBack focuses, so the action is on it.
+                                    Modifier.fillParentMaxSize().semantics(mergeDescendants = true) {}.then(refreshAction),
+                                )
+                            }
                         }
                         items(tasks, key = { it.id }) { task ->
-                            TaskCard(task = task, onClick = { onTaskClick(task.id) })
+                            TaskCard(task = task, onClick = { onTaskClick(task.id) }, modifier = refreshAction)
                         }
                     }
                 }
