@@ -2,7 +2,7 @@
 
 Class, table and column names follow the backend's existing code (`Student`,
 `student_id`, …). JSON field names and enum values follow docs/api-contract.md
-(v0.4); the API never exposes the internal names.
+(v0.4; study plans, free times and jobs v0.5); the API never exposes the internal names.
 """
 
 import enum
@@ -23,6 +23,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     false,
+    text,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -62,6 +63,18 @@ class ChatRole(enum.StrEnum):
     ASSISTANT = "assistant"
 
 
+class StudyPlanStatus(enum.StrEnum):
+    PROPOSED = "proposed"
+    CONFIRMED = "confirmed"
+
+
+class JobStatus(enum.StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
 def _enum_column(enum_class: type[enum.Enum], name: str) -> Enum:
     # Stored as VARCHAR + CHECK (not a PostgreSQL ENUM type), using the
     # lower-case values, so adding a value later is a simple migration.
@@ -89,7 +102,9 @@ TITLE_MAX = 255
 COURSE_MAX = 100
 EMAIL_MAX = 254
 FULL_NAME_MAX = 100
-ESTIMATED_MINUTES_DEFAULT = 60
+# Contract v0.5: optional, 15–1440 minutes; null means "not estimated".
+ESTIMATED_MINUTES_MIN = 15
+ESTIMATED_MINUTES_MAX = 1440
 
 
 def _student_fk(*, index: bool = True) -> Mapped[uuid.UUID]:
@@ -124,6 +139,12 @@ class Student(Base):
     conversations: Mapped[list["Conversation"]] = relationship(
         back_populates="student", cascade="all, delete-orphan", passive_deletes=True
     )
+    study_plans: Mapped[list["StudyPlan"]] = relationship(
+        back_populates="student", cascade="all, delete-orphan", passive_deletes=True
+    )
+    jobs: Mapped[list["Job"]] = relationship(
+        back_populates="student", cascade="all, delete-orphan", passive_deletes=True
+    )
 
     __table_args__ = (CheckConstraint("email = lower(email)", name="email_lowercase"),)
 
@@ -149,8 +170,8 @@ class Task(Base):
     category: Mapped[TaskCategory] = mapped_column(
         _enum_column(TaskCategory, "task_category"), default=TaskCategory.OTHER
     )
-    # For the study planner (Sprint 3). Not in the API contract yet.
-    estimated_minutes: Mapped[int] = mapped_column(Integer, default=ESTIMATED_MINUTES_DEFAULT)
+    # For the study planner (contract v0.5). Null: the planner estimates from the priority.
+    estimated_minutes: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, onupdate=utc_now)
 
@@ -158,7 +179,11 @@ class Task(Base):
 
     __table_args__ = (
         CheckConstraint(_DEADLINE_SHAPE, name="deadline_shape"),
-        CheckConstraint("estimated_minutes BETWEEN 5 AND 1440", name="estimated_minutes_range"),
+        CheckConstraint(
+            f"estimated_minutes IS NULL OR estimated_minutes BETWEEN {ESTIMATED_MINUTES_MIN}"
+            f" AND {ESTIMATED_MINUTES_MAX}",
+            name="estimated_minutes_range",
+        ),
         # GET tasks lists one student's tasks by deadline.
         Index("ix_tasks_student_id_due_at", "student_id", "due_at"),
     )
@@ -283,24 +308,142 @@ class ChatMessage(Base):
 
 
 class Availability(Base):
-    """A weekly time slot the student can study in (study planner, Sprint 3)."""
+    """A weekly free time the planner may fill with study sessions (contract v0.5).
+
+    Local wall-clock times in the student's time zone, stored as sent, so
+    "Monday 09:00–12:00" stays 09:00–12:00 across daylight saving changes. The
+    planner converts them with the request's zone for each date.
+    """
 
     __tablename__ = "availabilities"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     student_id: Mapped[uuid.UUID] = _student_fk()
     day_of_week: Mapped[int] = mapped_column(Integer)  # 0 = Monday … 6 = Sunday
-    start_time_utc: Mapped[str] = mapped_column(String(5))  # "HH:MM"
-    end_time_utc: Mapped[str] = mapped_column(String(5))  # "HH:MM", after start
+    start_time: Mapped[str] = mapped_column(String(5))  # local "HH:MM"
+    end_time: Mapped[str] = mapped_column(String(5))  # local "HH:MM", after start, same day
 
     student: Mapped[Student] = relationship(back_populates="availabilities")
 
     __table_args__ = (
         CheckConstraint("day_of_week BETWEEN 0 AND 6", name="day_of_week_range"),
         # "HH:MM" strings sort like times, so this compares them correctly.
-        CheckConstraint("length(start_time_utc) = 5 AND length(end_time_utc) = 5", name="time_format"),
-        CheckConstraint("start_time_utc < end_time_utc", name="start_before_end"),
+        CheckConstraint("length(start_time) = 5 AND length(end_time) = 5", name="time_format"),
+        CheckConstraint("start_time < end_time", name="start_before_end"),
     )
+
+
+class StudyPlan(Base):
+    """A study plan (contract v0.5). Generated plans are `proposed` and expire
+    after PROPOSAL_TTL_HOURS; confirming one replaces the student's confirmed
+    plan, so each student has at most one."""
+
+    __tablename__ = "study_plans"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = _student_fk()
+    status: Mapped[StudyPlanStatus] = mapped_column(
+        _enum_column(StudyPlanStatus, "study_plan_status"), default=StudyPlanStatus.PROPOSED
+    )
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    daily_study_minutes: Mapped[int | None] = mapped_column(Integer)
+    # The IANA zone the sessions were planned in (the request's X-Timezone).
+    timezone: Mapped[str] = mapped_column(String(64))
+    summary: Mapped[str | None] = mapped_column(Text)
+    # False when the AI service gave no usable advice and the backend planned alone.
+    used_ai: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    confirmed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+
+    student: Mapped[Student] = relationship(back_populates="study_plans")
+    sessions: Mapped[list["StudySession"]] = relationship(
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="StudySession.start_at",
+    )
+    unscheduled: Mapped[list["UnscheduledTask"]] = relationship(
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="UnscheduledTask.position",
+    )
+
+    __table_args__ = (
+        CheckConstraint("start_date <= end_date", name="period_order"),
+        # At most one confirmed plan per student, so two confirms at once can't both win.
+        Index(
+            "uq_study_plans_one_confirmed",
+            "student_id",
+            unique=True,
+            sqlite_where=text("status = 'confirmed'"),
+            postgresql_where=text("status = 'confirmed'"),
+        ),
+    )
+
+
+class StudySession(Base):
+    """One block of study time in a plan."""
+
+    __tablename__ = "study_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("study_plans.id", ondelete="CASCADE"), index=True
+    )
+    # No foreign key on purpose: the contract lets a session point to a task
+    # that was deleted since (the app then shows it without a link).
+    task_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    title: Mapped[str] = mapped_column(String(TITLE_MAX))
+    start_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    end_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    rationale: Mapped[str | None] = mapped_column(Text)
+
+    plan: Mapped[StudyPlan] = relationship(back_populates="sessions")
+
+    __table_args__ = (CheckConstraint("start_at < end_at", name="start_before_end"),)
+
+
+class UnscheduledTask(Base):
+    """An open task the planner couldn't (fully) fit into the plan's period."""
+
+    __tablename__ = "study_plan_unscheduled"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("study_plans.id", ondelete="CASCADE"), index=True
+    )
+    task_id: Mapped[uuid.UUID] = mapped_column(Uuid)  # no foreign key, like StudySession
+    title: Mapped[str] = mapped_column(String(TITLE_MAX))
+    reason: Mapped[str | None] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer)
+
+    plan: Mapped[StudyPlan] = relationship(back_populates="unscheduled")
+
+
+class Job(Base):
+    """Long-running work the app polls with `GET jobs/{id}` (contract "Jobs", v0.4).
+
+    Finished jobs are kept for JOB_TTL_HOURS, then answered with 404.
+    """
+
+    __tablename__ = "jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = _student_fk()
+    type: Mapped[str] = mapped_column(String(50))  # e.g. "study_plan_generation"
+    status: Mapped[JobStatus] = mapped_column(
+        _enum_column(JobStatus, "job_status"), default=JobStatus.QUEUED
+    )
+    # Set when succeeded; for study_plan_generation a study plan id.
+    result_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    error_message: Mapped[str | None] = mapped_column(Text)  # student-readable, when failed
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, onupdate=utc_now)
+
+    student: Mapped[Student] = relationship(back_populates="jobs")
 
 
 class Document(Base):

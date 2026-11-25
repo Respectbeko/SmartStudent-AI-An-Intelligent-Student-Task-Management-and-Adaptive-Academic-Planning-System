@@ -1,4 +1,4 @@
-"""MCP server: the backend tools the AI service may call (Sprint 2).
+"""MCP server: the backend tools the AI service may call (Sprint 2, Sprint 3).
 
 Agreed on issue #9 (2026-11-25) by Person J, Person Z and Person S:
 
@@ -17,6 +17,8 @@ Agreed on issue #9 (2026-11-25) by Person J, Person Z and Person S:
       X-Internal-API-Key: <INTERNAL_API_KEY>   required, else 401
       X-Student-ID: <student UUID>             required, else 400
 
+- Sprint 3 (contract v0.5, decision 7): `get_availability`, also read only,
+  gives the student's weekly free times in local time for the planning agents.
 - Tool results use the REST API's `Task` JSON, so the AI sees the same field
   names and lower-case enum values as the app.
 - Tool errors (unknown student or task, bad filter) come back as MCP tool
@@ -41,8 +43,9 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings
-from app.models import Student, Task, TaskStatus
-from app.schemas import TaskResponse
+from app.models import Availability, Student, Task, TaskStatus
+from app.planner import DEFAULT_DAY
+from app.schemas import AvailabilitySlot, TaskResponse, Weekday
 
 MCP_PATH = "/mcp"  # mounted under /internal/v1 → /internal/v1/mcp
 
@@ -124,9 +127,10 @@ def create_mcp_server(open_session: SessionFactory, settings: Settings) -> MCPSe
         # HTTP request of the whole backend.
         log_level="WARNING",
         instructions=(
-            "Read-only tools for the student's tasks. You can't create, change or delete"
-            " tasks here: suggest new tasks in your answer's proposals, and describe"
-            " changes in your reply. Dates are YYYY-MM-DD; times are ISO-8601 in UTC."
+            "Read-only tools for the student's tasks and weekly free times. You can't"
+            " create, change or delete anything here: suggest new tasks in your answer's"
+            " proposals, and describe changes in your reply. Dates are YYYY-MM-DD; task"
+            " times are ISO-8601 in UTC; free times are local HH:MM in the student's zone."
         ),
     )
 
@@ -187,6 +191,32 @@ def create_mcp_server(open_session: SessionFactory, settings: Settings) -> MCPSe
             if task is None:
                 raise ToolError(TASK_NOT_FOUND)
             return _task_json(task)
+
+    @server.tool(annotations=read_only)
+    def get_availability(ctx: Context) -> dict[str, Any]:
+        """The student's weekly free times, in which study sessions may be planned.
+
+        Times are local wall-clock "HH:MM" in the student's time zone (X-Timezone),
+        Monday first. With no free times set, the planner uses the default day
+        (09:00–21:00 every day) and `uses_default` is true."""
+        with caller(ctx) as (session, student):
+            rows = session.scalars(
+                select(Availability)
+                .where(Availability.student_id == student.id)
+                .order_by(Availability.day_of_week, Availability.start_time)
+            ).all()
+            slots = [
+                AvailabilitySlot(
+                    day=Weekday.from_index(row.day_of_week), start_time=row.start_time, end_time=row.end_time
+                ).model_dump(mode="json")
+                for row in rows
+            ]
+            start, end = DEFAULT_DAY
+            return {
+                "slots": slots,
+                "uses_default": not slots,
+                "default_day": {"start_time": f"{start:%H:%M}", "end_time": f"{end:%H:%M}"},
+            }
 
     return server
 

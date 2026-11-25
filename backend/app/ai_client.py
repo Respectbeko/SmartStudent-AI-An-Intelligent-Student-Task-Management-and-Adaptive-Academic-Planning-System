@@ -15,6 +15,19 @@ Interface agreed on issue #9 (2026-11-25):
      "document_ids", "timezone", "current_time_utc"}
     → 200 {"content", "proposals": [same fields], "citations", "warnings"}
 
+    POST {AI_SERVICE_URL}/internal/v1/plan-advice    (same headers; contract v0.5,
+    decision 7, proposed to Person Z on issue #9 section D, not agreed yet)
+    {"student_id", "timezone", "current_time_utc", "start_date", "end_date",
+     "daily_study_minutes", "free_times": [{"day", "start_time", "end_time"}],
+     "tasks": [{"id", "title", "course", "category", "priority", "status",
+                "due_at", "due_date_only", "due_date", "estimated_minutes"}]}
+    → 200 {"summary": "…" | null,
+           "tasks": [{"task_id", "minutes": 120 | null, "rationale": "…" | null}]}
+    The order of "tasks" is the suggested order; "minutes" is used only for
+    tasks without the student's own estimated_minutes. It is only advice: the
+    backend's scheduler (app/planner.py) places the sessions and enforces the
+    rules, and plans without it when this call fails.
+
 The AI service passes X-Student-ID and X-Timezone on to the backend's MCP tools,
 so the model never chooses whose data it reads.
 
@@ -41,13 +54,17 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.config import Settings
 from app.deadlines import Deadline, DeadlineError, end_of_day, to_utc
-from app.models import TaskCategory, TaskPriority
+from app.models import ESTIMATED_MINUTES_MAX, ESTIMATED_MINUTES_MIN, TaskCategory, TaskPriority
+from app.planner import PlanAdvice, TaskAdvice
 from app.schemas.common import COURSE_MAX, DESCRIPTION_MAX, TITLE_MAX
 
 logger = logging.getLogger(__name__)
 
 EXTRACT_PATH = "/internal/v1/extract-tasks"
 CHAT_PATH = "/internal/v1/chat"
+PLAN_ADVICE_PATH = "/internal/v1/plan-advice"
+RATIONALE_MAX = 300
+SUMMARY_MAX = 1000
 # A reply longer than this is cut (the app shows plain text).
 REPLY_MAX = 20_000
 
@@ -272,6 +289,52 @@ def _parse_proposals(body: dict[str, Any], zone: ZoneInfo) -> Extraction:
     return Extraction(tasks=tasks, warnings=warnings)
 
 
+def _advised_minutes(value: Any) -> int | None:
+    # bool is an int in Python; "true" minutes are no answer.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return None
+    if value in (float("inf"), float("-inf")):
+        return None
+    return max(ESTIMATED_MINUTES_MIN, min(ESTIMATED_MINUTES_MAX, int(round(value))))
+
+
+def parse_plan_advice(body: Any, known_ids: set[uuid.UUID]) -> PlanAdvice:
+    """Checks the AI's planning advice: unknown or repeated task ids are dropped,
+    minutes are clamped to 15–1440, texts are cut. Raises AIServiceError when
+    nothing usable is left, so the backend plans without the AI."""
+    if not isinstance(body, dict):
+        raise AIServiceError("answer is not an object")
+    raw_tasks = body.get("tasks") or []
+    if not isinstance(raw_tasks, list):
+        raise AIServiceError("tasks is not a list")
+    summary = body.get("summary")
+    summary = _text(summary, SUMMARY_MAX) if isinstance(summary, str) else None
+
+    advice: list[TaskAdvice] = []
+    seen: set[uuid.UUID] = set()
+    for item in raw_tasks:
+        if not isinstance(item, dict):
+            continue
+        try:
+            task_id = uuid.UUID(str(item.get("task_id", "")).strip())
+        except ValueError:
+            continue
+        if task_id not in known_ids or task_id in seen:
+            continue
+        seen.add(task_id)
+        rationale = item.get("rationale")
+        advice.append(
+            TaskAdvice(
+                task_id=task_id,
+                minutes=_advised_minutes(item.get("minutes")),
+                rationale=_text(rationale, RATIONALE_MAX, one_line=True) if isinstance(rationale, str) else None,
+            )
+        )
+    if not advice:
+        raise AIServiceError("no usable advice")
+    return PlanAdvice(tasks=advice, summary=summary)
+
+
 def _utc_iso(instant: datetime) -> str:
     return instant.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -285,11 +348,13 @@ class AIClient:
         transport: httpx2.BaseTransport | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         max_concurrent_calls: int = 8,
+        plan_advice_timeout: float = 60,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._slots = threading.BoundedSemaphore(max_concurrent_calls)
         self._api_key = api_key
         self._timeout = timeout
+        self._plan_advice_timeout = plan_advice_timeout
         self._transport = transport
         self._clock = clock
 
@@ -300,17 +365,27 @@ class AIClient:
             settings.INTERNAL_API_KEY,
             settings.AI_TIMEOUT_SECONDS,
             max_concurrent_calls=settings.AI_MAX_CONCURRENT_CALLS,
+            plan_advice_timeout=settings.AI_PLAN_ADVICE_TIMEOUT_SECONDS,
         )
 
-    def _post(self, path: str, body: dict[str, Any], student_id: uuid.UUID, zone: ZoneInfo) -> Any:
+    def _post(
+        self,
+        path: str,
+        body: dict[str, Any],
+        student_id: uuid.UUID,
+        zone: ZoneInfo,
+        timeout: float | None = None,
+    ) -> Any:
         if not self._slots.acquire(blocking=False):
             raise AIServiceError("too many calls at once")
         try:
-            return self._send(path, body, student_id, zone)
+            return self._send(path, body, student_id, zone, timeout or self._timeout)
         finally:
             self._slots.release()
 
-    def _send(self, path: str, body: dict[str, Any], student_id: uuid.UUID, zone: ZoneInfo) -> Any:
+    def _send(
+        self, path: str, body: dict[str, Any], student_id: uuid.UUID, zone: ZoneInfo, timeout: float
+    ) -> Any:
         headers = {
             "X-Internal-API-Key": self._api_key,
             # Passed on by the AI service to the backend's MCP tools (issue #9).
@@ -318,7 +393,7 @@ class AIClient:
             "X-Timezone": zone.key or "UTC",
         }
         try:
-            with httpx2.Client(transport=self._transport, timeout=self._timeout) as client:
+            with httpx2.Client(transport=self._transport, timeout=timeout) as client:
                 response = client.post(self._base_url + path, json=body, headers=headers)
         except httpx2.TimeoutException as error:
             raise AIServiceError("timed out") from error
@@ -375,6 +450,26 @@ class AIClient:
         if answer.warnings:
             logger.info("AI service: chat answer had %d warnings", len(answer.warnings))
         return answer
+
+
+    def plan_advice(
+        self, *, student_id: uuid.UUID, zone: ZoneInfo, request: dict[str, Any], known_ids: set[uuid.UUID]
+    ) -> PlanAdvice:
+        """The AI's advice for a study plan. `request` holds the period, the
+        daily limit, the free times and the tasks (see the module docstring).
+        Waits at most AI_PLAN_ADVICE_TIMEOUT_SECONDS."""
+        body = {
+            "student_id": str(student_id),
+            "timezone": zone.key or "UTC",
+            "current_time_utc": _utc_iso(self._clock()),
+            **request,
+        }
+        try:
+            raw = self._post(PLAN_ADVICE_PATH, body, student_id, zone, self._plan_advice_timeout)
+            return parse_plan_advice(raw, known_ids)
+        except AIServiceError as error:
+            logger.warning("AI service: plan-advice failed (%s); planning without it", error.reason)
+            raise
 
 
 def get_ai_client(request: Request) -> AIClient:
