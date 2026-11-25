@@ -4,7 +4,8 @@
 the minutes each task needs and a rationale (`PlanAdvice`); this module alone
 places the sessions and enforces every rule:
 
-- sessions last at most SESSION_MAX_MINUTES, with BREAK_MINUTES after each;
+- sessions last at most SESSION_MAX_MINUTES, with BREAK_MINUTES after each,
+  and at least SESSION_MIN_MINUTES unless the whole task needs less;
 - sessions don't overlap and lie inside the plan's period, inside the
   student's free times (local wall-clock times; without any, 09:00–21:00 every
   day), never in the past, within the daily limit, and end before the task's
@@ -32,7 +33,7 @@ from zoneinfo import ZoneInfo
 from app.models import TaskPriority
 
 SESSION_MAX_MINUTES = 90
-SESSION_MIN_MINUTES = 15  # a shorter piece is placed only if it finishes the task
+SESSION_MIN_MINUTES = 30  # see _session_length: no shorter session, no shorter rest
 BREAK_MINUTES = 15
 # Needed minutes are rounded up to this step.
 MINUTES_STEP = 15
@@ -186,6 +187,22 @@ def _minutes_between(start: datetime, end: datetime) -> int:
     return int((end - start).total_seconds() // 60)
 
 
+def _session_length(left: int, room: float) -> int:
+    """Minutes of a task's next session, given the minutes it still needs
+    (`left`) and the time available here (`room`); 0 if none should go here.
+
+    A session is never shorter than SESSION_MIN_MINUTES (unless it finishes a
+    task that needs less in all) and never leaves less than that behind, so
+    there are no 15-minute leftovers: 105 min become 75 + 30, not 90 + 15.
+    """
+    length = int(min(SESSION_MAX_MINUTES, left, room))
+    if length <= 0 or length == left:
+        return max(length, 0)
+    if left - length < SESSION_MIN_MINUTES:
+        length = left - SESSION_MIN_MINUTES
+    return length if length >= SESSION_MIN_MINUTES else 0
+
+
 def _place(
     order: Sequence[PlanTask],
     needs: dict[uuid.UUID, int],
@@ -208,9 +225,9 @@ def _place(
                 if left <= 0:
                     continue
                 end_cap = stretch.end if task.due_at is None else min(stretch.end, task.due_at)
-                length = min(SESSION_MAX_MINUTES, left, _minutes_between(cursor, end_cap), left_today)
-                if length >= min(left, SESSION_MIN_MINUTES):
-                    chosen = (task, int(length))
+                length = _session_length(left, min(_minutes_between(cursor, end_cap), left_today))
+                if length > 0:
+                    chosen = (task, length)
                     break
             if chosen is None:
                 break

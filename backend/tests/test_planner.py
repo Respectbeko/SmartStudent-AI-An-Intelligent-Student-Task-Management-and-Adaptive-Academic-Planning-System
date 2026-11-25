@@ -8,6 +8,7 @@ from app.models import TaskPriority
 from app.planner import (
     BREAK_MINUTES,
     SESSION_MAX_MINUTES,
+    SESSION_MIN_MINUTES,
     FreeSlot,
     PlanAdvice,
     PlannedSession,
@@ -57,12 +58,17 @@ def plan(tasks: list[PlanTask], days: int = 7, **kwargs: object) -> Schedule:
 
 
 def assert_rules(result: Schedule, tasks: list[PlanTask]) -> None:
-    """The rules every plan keeps: ≤ 90 min, a 15-min break after each, no overlap, before the deadline."""
+    """The rules every plan keeps: 30–90 min (shorter only as a task's only session), a 15-min
+    break after each, no overlap, before the deadline."""
     by_id = {t.id: t for t in tasks}
     sessions = sorted(result.sessions, key=lambda s: s.start_at)
     for session in sessions:
         assert session.end_at > session.start_at
         assert session.end_at - session.start_at <= timedelta(minutes=SESSION_MAX_MINUTES)
+        length = session.end_at - session.start_at
+        if length < timedelta(minutes=SESSION_MIN_MINUTES):
+            # Only a task that needs less than that in all gets a shorter session.
+            assert [s for s in sessions if s.task_id == session.task_id] == [session], session
         due = by_id[session.task_id].due_at
         assert due is None or session.end_at <= due
     for earlier, later in zip(sessions, sessions[1:]):
@@ -281,3 +287,51 @@ def test_a_period_at_the_end_of_the_calendar_doesnt_crash() -> None:
         zone=ZoneInfo("America/New_York"), now=BEFORE, free_slots=[], daily_limit=None,
     )
     assert len(result.sessions) == 1 and result.unscheduled == []
+
+
+def lengths(result: Schedule, planned: PlanTask) -> list[int]:
+    return [
+        int((s.end_at - s.start_at).total_seconds() // 60) for s in result.sessions if s.task_id == planned.id
+    ]
+
+
+def test_a_task_is_split_without_a_15_minute_leftover() -> None:
+    essay = task(minutes=105)
+    result = plan([essay], days=1)
+    assert_rules(result, [essay])
+    assert lengths(result, essay) == [75, 30]  # not 90 + 15
+
+
+def test_the_end_of_a_free_time_gets_no_15_minute_piece() -> None:
+    # Monday 09:00–10:30: the quiz takes 09:00–10:00; 10:15–10:30 is too short for the essay,
+    # which starts on Tuesday instead.
+    quiz = task("Quiz", minutes=60, due=local(MONDAY, 20), priority=TaskPriority.HIGH)
+    essay = task("Essay", minutes=120)
+    slots = [FreeSlot(0, time(9), time(10, 30)), FreeSlot(1, time(9), time(12))]
+    result = plan([quiz, essay], free_slots=slots)
+    assert_rules(result, [quiz, essay])
+    essay_starts = [s.start_at for s in result.sessions if s.task_id == essay.id]
+    assert min(essay_starts) == local(MONDAY + timedelta(days=1), 9)
+    assert minutes_for(result, essay) == 120 and result.unscheduled == []
+
+
+def test_no_piece_that_would_leave_a_15_minute_rest() -> None:
+    # 40 free minutes on Monday for a 45-minute task: 30 now would leave 15, so it waits for Tuesday.
+    reading = task("Reading", minutes=45)
+    slots = [FreeSlot(0, time(9), time(9, 40)), FreeSlot(1, time(9), time(10))]
+    result = plan([reading], free_slots=slots)
+    assert lengths(result, reading) == [45]
+    assert result.sessions[0].start_at == local(MONDAY + timedelta(days=1), 9)
+
+
+def test_a_task_that_needs_15_minutes_still_gets_them() -> None:
+    quick = task("Quick check", minutes=15)
+    result = plan([quick], days=1)
+    assert lengths(result, quick) == [15]
+
+
+def test_a_small_daily_limit_splits_without_short_pieces() -> None:
+    essay = task(minutes=120)
+    result = plan([essay], daily_limit=45)
+    assert_rules(result, [essay])
+    assert lengths(result, essay) == [45, 45, 30]
