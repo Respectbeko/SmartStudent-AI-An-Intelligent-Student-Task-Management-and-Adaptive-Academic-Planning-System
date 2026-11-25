@@ -1,6 +1,6 @@
 # SmartStudent AI: API contract (Android ⇄ Backend)
 
-**Status:** Draft v0.4 (2026-11-24), proposed by the Android team (Person S) for the backend team (Person J) and the AI team (Person Z) to review. v0.3 records Person Z's answers to the v0.2 open questions, v0.3.1 Person J's first answers, and v0.4 the answers in GitHub issues #3 (Person J) and #9 (Person Z). Items still marked **(v0.3 proposal)** or **(v0.4 proposal)** need the joint review by all three of us before the contract is final. See the [changelog](#changelog).
+**Status:** v0.4 (2026-11-25), agreed for Sprint 2. v0.3 records Person Z's answers to the v0.2 open questions, v0.3.1 Person J's first answers, and v0.4 the answers in GitHub issues #3 (Person J) and #9 (Person Z), plus the backend decisions from 2026-11-25 (Person S now builds the backend together with Person J; see [Backend decisions](#backend-decisions-v04-2026-11-25)). The study-plan and document sections stay proposals until Sprints 3 and 4, and the web citation shape still needs Person Z. See the [changelog](#changelog).
 **Source of truth on the Android side:** `android/app/src/main/java/com/smartstudent/ai/data/remote/` (`dto/` and `api/`). The tests in `android/app/src/test/.../data/remote/` lock this format, so please raise changes here rather than diverging silently.
 
 Sections marked **Sprint 2** are needed first. Sprint 3 and 4 sections are early proposals and can change.
@@ -17,7 +17,7 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 - The backend owns authentication, persistence and every call to the AI service. The internal backend ⇄ AI interface is up to Person J and Person Z and lives outside this document; the app doesn't depend on it.
   - Since v0.3.1: the backend (Python, FastAPI + Pydantic) also runs an MCP server built with the MCP Python SDK. The AI service's MCP client uses it to call backend tools, so the AI agents never touch the database directly. This is server-side only; the app still never connects to MCP.
   - **AI permissions (agreed 2026-11-25, issue #9):** for the MVP the AI's MCP tools are `list_tasks` and `get_task`, both read only. There are no MCP tools that create, update or delete anything. New tasks come back as proposals in the AI service's answer to the backend (`/internal/v1/extract-tasks`, and `/internal/v1/chat` for chat), which the backend checks, stores for 24 h and returns as `proposed_tasks`; they become tasks only through the confirm endpoint. The student's identity reaches the MCP tools only through headers set by the AI service's code (`X-Student-ID`), never through tool arguments the model fills in. When a student asks the AI to change or delete a task, the AI suggests it in its text reply and the student does it in the app. Proposed changes (`proposed_changes`, with an `updated_at` check against overwriting newer edits) may come after the MVP, in their own list and confirm endpoint, never inside `proposed_tasks`.
-  - What the interface carries is still open (open question 6). Whatever it looks like, it has to carry what this contract exposes: the student's id and time zone (`X-Timezone`), task and document context, `document_ids` restrictions, proposed tasks (with `due_at: null` when there is no deadline), citations (`page`/`location`/`excerpt`) and student-readable errors.
+  - The interface is agreed (see [Backend decisions](#backend-decisions-v04-2026-11-25), row 9): `POST /internal/v1/extract-tasks` and `POST /internal/v1/chat` from the backend to the AI service, and read-only MCP tools the other way. It carries what this contract exposes: the student's id and time zone (`X-Timezone`), task and document context, `document_ids` restrictions, proposed tasks (with `due_at: null` when there is no deadline), citations (`page`/`location`/`excerpt`) and student-readable errors.
 - **The AI proposes, the student decides.** Anything the AI generates that changes the student's data (tasks, study plans) comes back as a *proposal*. Nothing is saved until the student confirms it through an explicit endpoint.
 
 ## Conventions
@@ -104,7 +104,7 @@ Not every academic task has a deadline, and the AI must never invent one. A dead
 - The app sends `due_date` whenever a deadline is date-only (create, PATCH, confirm), together with `due_at` and `due_date_only: true`. When it sets a timed deadline or removes the deadline, it sends `due_date: null`.
 - The app reads `due_date` when `due_date_only` is true, so a date-only deadline shows on the same day in every time zone. Without `due_date` it falls back to the day of `due_at`.
 - A date-only task becomes overdue after 23:59 that day. Tasks without a deadline are never overdue, never "due today", and are listed last.
-- **(v0.4 proposal, issue #3)** On PATCH, if a request changes `due_at` of a date-only task but leaves out `due_date`, please don't silently keep the stored day: either use the new `due_at` or return `422`. The app always sends both, so this only protects other clients.
+- **(decided in v0.4)** On PATCH, if a request changes `due_at` of a date-only task but leaves out `due_date`, the backend uses the new `due_at`: the task stays date-only and its day becomes the day of the new `due_at` in `X-Timezone` (23:59). It never silently keeps the stored day. The app always sends both, so this only protects other clients.
 
 ### Category (new in v0.4)
 
@@ -120,8 +120,9 @@ Proposals reach the app in two ways:
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, possibly empty · `404` unknown document · `409` document not `ready`. Synchronous for `text`. v0.4: for a large document, the backend may return `202 Job` instead (see [Jobs](#jobs-agreed-in-v04) and open question 8). `warnings` (new in v0.4, default `[]`) are student-readable notes. |
-| POST | `tasks/proposals/confirm` | ConfirmProposals | `201 [Task]`, the created tasks in request order · `404` unknown proposal or another student's · `409` proposal already confirmed · `410` proposal expired · `422` invalid fields |
+| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, possibly empty · `404` unknown document · `409` document not `ready` · `422` text longer than 20,000 characters, or both or neither of `text`/`document_id` · `503` when the AI service is unavailable (nothing is saved). Synchronous for `text`. For a `document_id` it always returns `202 Job` (decided in v0.4, see [Jobs](#jobs-agreed-in-v04)); until documents arrive in Sprint 4 it answers `503`. `warnings` (new in v0.4, default `[]`) are student-readable notes. |
+| GET | `tasks/extract/{id}` | | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, the result of a finished extraction job (`id` is the job's `result_id`) · `404` unknown, expired (after 24 h) or another student's. Sprint 4. |
+| POST | `tasks/proposals/confirm` | ConfirmProposals | `201 [Task]`, the created tasks in request order · `404` unknown proposal or another student's · `409` proposal already confirmed · `410` proposal expired · `422` invalid fields, the same proposal twice, or a body with only `proposal_ids`. When several apply, `404` wins over `409`, and `409` over `410`. |
 
 ```json
 // ProposedTask
@@ -185,7 +186,10 @@ Agreed in v0.4:
 - An unknown or expired `conversation_id` returns `404`. The app then starts a new conversation.
 - Message ids are UUIDs, unique across all conversations.
 - Replies take about 5–15 s, and 15–45 s when the AI searches several documents (Person J, on Ollama with Qwen 2.5 3B; Person Z's first target was 5–10 s). Not guaranteed, it depends on hardware, model and request. The app's 90 s timeout is the maximum, and the backend returns `503` if the AI service is down or times out.
-- Still open: how many earlier messages the AI sees, and when a conversation expires. A course filter for chat isn't planned yet.
+- Decided on 2026-11-25 (backend): a conversation expires after **7 days** without a message; then `chat/messages` with its id and `GET chat/conversations/{id}/messages` return `404`. The AI sees up to the last 10 earlier messages of the conversation; the AI service stores nothing itself.
+- Decided on 2026-11-25 (backend): `client_message_id` (optional, a UUID the app creates per message and reuses on Retry). If the student already sent a message with the same `client_message_id`, the backend returns the stored reply with `200` and doesn't ask the AI again.
+- Decided on 2026-11-25 (backend): an assistant reply's `content` may be empty only when it has `proposed_tasks`. If the AI returns neither, the backend sends a short fallback text instead.
+- A course filter for chat isn't planned yet.
 
 ## Study plans (Sprint 3, proposal)
 
@@ -242,7 +246,7 @@ Long-running AI work returns `202 Accepted` with a Job, and the app polls it. St
 
 The app polls about every 2 seconds while the screen is open and gives up after 5 minutes with an error. A failed job shows `error_message`. Finished jobs are kept for 24 hours, then `GET jobs/{id}` returns `404` (Person J, v0.4).
 
-v0.4: `tasks/extract` with a `document_id` for a large document returns `202 Job` (type `task_extraction`), while extraction from `text` stays synchronous (Person J). How the app gets the proposals once the job succeeds is open question 8.
+v0.4: `tasks/extract` with a `document_id` returns `202 Job` (type `task_extraction`), while extraction from `text` stays synchronous (Person J). Decided on 2026-11-25 (backend): every document extraction is a job, whatever its size, so the app has one path and there's no "large" threshold to agree on. When the job succeeds, its `result_id` is an extraction id, and `GET tasks/extract/{result_id}` returns the same `{"proposed_tasks", "warnings"}` body as the synchronous call, for 24 hours.
 
 Documents keep their own `status` (`processing → ready | failed`) instead of a separate job, because the student already sees each document's state in the document list. If the backend prefers to run document processing through the same job system internally, that's fine, as long as `GET documents/{id}` reflects it.
 
@@ -303,7 +307,7 @@ Images (agreed in v0.3) go through both OCR (text in photos and scans) and a vis
 
 The app shows `location` when it's present, otherwise "p. {page}", otherwise just the document name.
 
-**Web sources (v0.4 proposal).** When the student's documents don't hold enough information, the AI may use web sources (Person Z, v0.4), and the student must be able to tell them apart. Suggested shape, to be agreed in the joint review before the app uses it:
+**Web sources (v0.4 proposal, accepted by the backend).** When the student's documents don't hold enough information, the AI may use web sources (Person Z, v0.4), and the student must be able to tell them apart. The backend accepts this shape; Person Z to confirm it in Sprint 4 before the app uses it:
 
 ```json
 {"source": "web",                  // "document" (default) | "web"
@@ -361,22 +365,27 @@ Received on 2026-11-24 in GitHub issues #3 (Person J) and #9 (Person Z). Where t
 | Backend ⇄ AI | MCP tools scoped to the student: tasks, availability, document metadata. The backend passes the current UTC time and the student's time zone to the AI (Person J). |
 | AI permissions | Agreed by all three on 2026-11-25 (issue #9): over MCP the AI only reads tasks (`list_tasks`, `get_task`). Proposals come back in the AI service's answers (`extract-tasks`, `chat`), not through an MCP tool; `create_proposed_task` was dropped the same day so each chat reply keeps its own proposals. Updates and deletes are suggested in the reply text only; proposed changes are postponed until after the MVP (Person Z, Person J, Person S). See [Architecture](#architecture). |
 | Backend ⇄ AI calls | Agreed on issue #9: `POST /internal/v1/extract-tasks` and `POST /internal/v1/chat` with `X-Internal-API-Key`, both answering `{"proposals", "warnings"}` with the same proposal fields (`title`, `description`, `course`, `due_date_only`, `due_date`, `due_at`, `priority`, `category`, `evidence`, `source_document_id`); chat adds `content` and `citations`. The AI service may send categories capitalized; the backend lower-cases them, so the API always uses the lower-case values. The AI service stores no conversations: the backend sends up to the last 10 messages as `history` (Person Z, Person S; Person J to confirm the chat side). |
-| Local testing | `health` runs now. `auth/*` and `tasks/*` are expected to run locally on port 8000 (`http://10.0.2.2:8000/api/v1/` from the emulator) by **Wed 2026-11-25**. |
+| Local testing | `health`, `auth/*` and `tasks/*` (including `tasks/extract` and confirm) run locally on port 8000 (`http://10.0.2.2:8000/api/v1/` from the emulator) since 2026-11-25 (backend on `main`, PR #15–#17). The app was tested against them on the emulator. |
 | Demo URL | Local `http://10.0.2.2:8000/api/v1/` for now; LAN IP, tunnel or VM for the demo, to be decided before Sprint 5 (Person J). |
 
-## Open questions (v0.4), for the joint review
+## Backend decisions (v0.4, 2026-11-25)
 
-Answered and removed since v0.3: deadline representation (`due_date`), the time zone header, PATCH `null` clearing, token lifetime (24 h `expires_in`, `401` → sign in again), and the Job shape and retention (24 h).
+Person S now builds the backend together with Person J, and decided the backend's open questions in line with the code on `main`:
 
-1. **Confirm body (Person J):** accept the student's edited fields, not only `proposal_ids` (see [AI-proposed tasks](#ai-proposed-tasks-v02-refined-in-v03)). The backend on `main` (PR #16, #17) already does this; Person J to confirm.
-2. **`tasks/extract` names (Person J):** the backend on `main` now uses the contract names (`{"text"}` or `{"document_id"}` → `{"proposed_tasks", "warnings"}`); `{"message"}` → `{"proposals"}` is only the internal backend ⇄ AI call. Person J to confirm.
-3. **Date-only PATCH (Person J):** what happens when `due_at` changes without `due_date` (see [Deadlines](#deadlines-agreed-in-v04)).
-4. **`chat/messages` (Person J):** when the endpoint is planned. The app's network chat change will also propose `client_message_id` for safe retries on this row.
-5. **Web citations (Person J, Person Z):** the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal).
-6. **Conversation memory (Person J):** the AI sees up to the last 10 messages and stores nothing itself (agreed with Person Z). Still open: when a conversation expires (suggested: 7 days without a message, then `404`).
-7. **Enum values (Person J, issue #3):** settled in code: the REST API on `main` uses the contract values (`todo | in_progress | done`, `assignment | exam | project | quiz | presentation | other`), and the backend lower-cases what the AI service sends. Person J's own MCP and chat code should keep to these values.
-8. **Extraction jobs (Person J):** when `tasks/extract` returns `202 Job` for a large document, how does the app get the proposals after the job succeeds? Suggestion: `result_id` is an extraction id, and `GET tasks/extract/{result_id}` returns the same `{"proposed_tasks", "warnings"}` body as the synchronous call. Which size counts as "large"?
-9. **Backend ⇄ AI interface (Person J, Person Z):** mostly agreed (see "Backend ⇄ AI calls" above): `extract-tasks` is implemented in the backend, and `chat` is agreed by Person Z with the same proposal fields. Still open: Person J's confirmation of the chat call. Not part of this document, but it has to carry everything listed under [Architecture](#architecture).
+| Former open question | Decision |
+|---|---|
+| 1. Confirm body | The student's edited fields (`{"tasks": [...]}`). A body with only `proposal_ids` is `422`. Implemented. |
+| 2. `tasks/extract` names | The contract names: `{"text"}` or `{"document_id"}` → `{"proposed_tasks", "warnings"}`. `{"message"}` → `{"proposals"}` is only the internal backend ⇄ AI call. Implemented. |
+| 3. Date-only PATCH | A new `due_at` without `due_date` is used, never dropped for the stored day (see [Deadlines](#deadlines-agreed-in-v04)). Implemented. |
+| 4. `chat/messages` | Built next in the backend, with `client_message_id` and the empty-`content` rule (see [AI chat](#ai-chat-sprint-2)). |
+| 6. Conversation memory | 10 earlier messages as context, 7 days without a message until a conversation expires (`404`). |
+| 7. Enum values | The contract's lower-case values everywhere in the API. The backend lower-cases what the AI service sends. Implemented. |
+| 8. Extraction jobs | Every document extraction is a `202 Job`; the result comes from `GET tasks/extract/{result_id}` for 24 hours. Sprint 4. |
+| 9. Backend ⇄ AI interface | `extract-tasks` implemented; `chat` as proposed on issue #9 (10 messages, 75 s backend timeout, `503` for the app on any failure). MCP: read-only `list_tasks`/`get_task` at `/internal/v1/mcp` (PR #20). |
+
+## Open questions (v0.4)
+
+1. **Web citations (Person Z, Sprint 4):** confirm the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal). The backend accepts it.
 
 ## Changelog
 
@@ -393,6 +402,7 @@ Answered and removed since v0.3: deadline representation (`due_date`), the time 
 - Open questions renumbered: 5 answered, new ones on the confirm body, `tasks/extract` names, date-only PATCH, the chat endpoint, web citations, conversation memory, the backend's enum values and extraction jobs.
 - 2026-11-25: AI permissions agreed in issue #9. The AI's MCP tools read tasks and create proposals only; updates and deletes are text suggestions, and proposed changes are postponed until after the MVP. Open question 9 narrowed to the tool payloads.
 - 2026-11-25: `create_proposed_task` dropped: the AI's MCP tools are read only (`list_tasks`, `get_task`), and proposals come back in the AI service's answers. Recorded the agreed backend ⇄ AI calls (shared proposal fields, capitalized categories lower-cased by the backend, 10 messages of history). Open questions 1, 2, 6, 7 and 9 updated.
+- 2026-11-25: backend decisions recorded (new section [Backend decisions](#backend-decisions-v04-2026-11-25)): date-only PATCH, conversation expiry (7 days), `client_message_id` replay, the empty-`content` rule, every document extraction as a job with `GET tasks/extract/{id}`, the 20,000-character text limit, `503` cases for `tasks/extract`, and the confirm error order (`404` > `409` > `410`). The web citation shape is accepted by the backend. Only web citations remain open (Person Z). Status: agreed for Sprint 2.
 
 **v0.3.1 (2026-11-22)**, after Person J's first answers:
 - Recorded Person J's answers: FastAPI + Pydantic, and the FastAPI default error format is confirmed.
