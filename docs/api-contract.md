@@ -436,7 +436,7 @@ Person S decided the backend's v0.5 questions, because Person J is busy (he keep
 How a plan is made (decision 7):
 1. `study-plans/generate` checks the request, creates the job and answers `202`. The job loads the open tasks, the free times and the period.
 2. It asks the AI service for advice: an internal call (proposed name `POST /internal/v1/plan-advice`, details with Person Z on issue #9) with the tasks (id, title, course, category, priority, deadline, `estimated_minutes`), the period, the daily limit and the time zone. The AI may answer, per task, an order, the minutes it needs and a short rationale, plus a plan `summary`. Person Z's planning agents may read more through the read-only MCP tools (`list_tasks`, `get_task`, and a new read-only `get_availability` in local time).
-3. The backend's own scheduler places the sessions. It alone enforces the rules: sessions of at most 90 minutes with a 15-minute break after each, no overlaps, only inside the free times (or 09:00–21:00), within the daily limit, ending before the deadline. It writes the `unscheduled` reasons. AI answers are untrusted: unknown task ids are dropped, minutes are clamped to 15–1440.
+3. The backend's own scheduler places the sessions. It alone enforces the rules: sessions of 30 to 90 minutes with a 15-minute break after each (shorter only for a task that needs less in all, and no leftover piece under 30 minutes), no overlaps, only inside the free times (or 09:00–21:00), within the daily limit, ending before the deadline. It writes the `unscheduled` reasons. AI answers are untrusted: unknown task ids are dropped, minutes are clamped to 15–1440.
 4. If the AI is unavailable, slow or answers something unusable, the backend schedules with its own order (earliest deadline first, then priority) and estimates, and the `summary` says the plan was made without the AI. The job still succeeds.
 5. The plan is saved as `proposed`. Nothing changes until the student confirms it.
 
@@ -452,6 +452,7 @@ How a plan is made (decision 7):
 - New section Free times: `GET`/`PUT availability` with weekly slots in local time.
 - Open questions 2–6 added.
 - Backend decisions (v0.5) by Person S: questions 2–4 as drafted, optional `estimated_minutes` on tasks, and the backend schedules while the AI advises (new decision 7; `generate` no longer answers `503` when the AI is down). Open questions narrowed to 1 and 5 (Person Z).
+- 2026-11-26 (backend): sessions last at least 30 minutes, unless the whole task needs less, and never leave a rest under 30 minutes (no 15-minute leftovers). No change to the wire format.
 
 **v0.4 (2026-11-24)**, after Person J's answers in issue #3 and Person Z's in issue #9:
 - Deadlines: new `due_date` (`"YYYY-MM-DD"`) for date-only deadlines on Task, TaskCreate, TaskUpdate, ProposedTask and the confirm body. The backend computes `due_at` from it. `null` clears it on PATCH.
