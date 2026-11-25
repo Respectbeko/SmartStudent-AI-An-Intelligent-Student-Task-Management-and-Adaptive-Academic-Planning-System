@@ -16,6 +16,9 @@ sealed interface Route {
     @Serializable data object Dashboard : Route
     @Serializable data object Tasks : Route
     @Serializable data object Chat : Route
+    @Serializable data object StudyPlan : Route
+    @Serializable data object StudyPlanCreate : Route
+    @Serializable data object Availability : Route
     @Serializable data class TaskDetail(val taskId: String) : Route
 
     /** Create a task when [taskId] is null, otherwise edit it. */
@@ -30,5 +33,6 @@ enum class TopLevelDestination(
 ) {
     DASHBOARD(Route.Dashboard, R.drawable.ic_home, R.string.nav_dashboard),
     TASKS(Route.Tasks, R.drawable.ic_tasks, R.string.nav_tasks),
+    PLAN(Route.StudyPlan, R.drawable.ic_plan, R.string.nav_plan),
     CHAT(Route.Chat, R.drawable.ic_chat, R.string.nav_chat),
 }

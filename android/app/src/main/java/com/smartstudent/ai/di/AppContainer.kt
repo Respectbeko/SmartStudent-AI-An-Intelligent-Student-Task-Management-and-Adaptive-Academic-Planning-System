@@ -7,15 +7,24 @@ import com.smartstudent.ai.BuildConfig
 import com.smartstudent.ai.SmartStudentApplication
 import com.smartstudent.ai.data.remote.NetworkModule
 import com.smartstudent.ai.data.remote.api.AuthApi
+import com.smartstudent.ai.data.remote.api.AvailabilityApi
 import com.smartstudent.ai.data.remote.api.ChatApi
+import com.smartstudent.ai.data.remote.api.JobApi
+import com.smartstudent.ai.data.remote.api.StudyPlanApi
 import com.smartstudent.ai.data.remote.api.TaskApi
 import com.smartstudent.ai.data.repository.AuthRepository
+import com.smartstudent.ai.data.repository.AvailabilityRepository
 import com.smartstudent.ai.data.repository.ChatRepository
 import com.smartstudent.ai.data.repository.FakeAuthRepository
+import com.smartstudent.ai.data.repository.FakeAvailabilityRepository
+import com.smartstudent.ai.data.repository.FakeStudyPlanRepository
 import com.smartstudent.ai.data.repository.FakeTaskRepository
 import com.smartstudent.ai.data.repository.NetworkAuthRepository
+import com.smartstudent.ai.data.repository.NetworkAvailabilityRepository
 import com.smartstudent.ai.data.repository.NetworkChatRepository
+import com.smartstudent.ai.data.repository.NetworkStudyPlanRepository
 import com.smartstudent.ai.data.repository.NetworkTaskRepository
+import com.smartstudent.ai.data.repository.StudyPlanRepository
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.data.repository.UnavailableChatRepository
 import com.smartstudent.ai.data.repository.clearTasksOnSignOut
@@ -35,6 +44,8 @@ interface AppContainer {
     val authRepository: AuthRepository
     val taskRepository: TaskRepository
     val chatRepository: ChatRepository
+    val studyPlanRepository: StudyPlanRepository
+    val availabilityRepository: AvailabilityRepository
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
@@ -69,6 +80,19 @@ class DefaultAppContainer(context: Context) : AppContainer {
     // No fake AI replies: without the backend, every send reports "not connected".
     override val chatRepository: ChatRepository by lazy {
         if (BuildConfig.USE_BACKEND) NetworkChatRepository(retrofit.create<ChatApi>()) else UnavailableChatRepository()
+    }
+
+    override val availabilityRepository: AvailabilityRepository by lazy {
+        if (BuildConfig.USE_BACKEND) NetworkAvailabilityRepository(retrofit.create<AvailabilityApi>()) else FakeAvailabilityRepository()
+    }
+
+    // Without the backend, plans come from a simple scheduler on the device and say so in their summary.
+    override val studyPlanRepository: StudyPlanRepository by lazy {
+        if (BuildConfig.USE_BACKEND) {
+            NetworkStudyPlanRepository(retrofit.create<StudyPlanApi>(), retrofit.create<JobApi>())
+        } else {
+            FakeStudyPlanRepository(taskRepository, availabilityRepository)
+        }
     }
 }
 

@@ -3,7 +3,9 @@ package com.smartstudent.ai.data.remote.api
 import com.smartstudent.ai.data.remote.dto.JobDto
 import com.smartstudent.ai.data.remote.dto.StudyPlanDto
 import com.smartstudent.ai.data.remote.dto.StudyPlanGenerateRequest
+import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
@@ -22,11 +24,18 @@ interface StudyPlanApi {
     @GET("study-plans/{id}")
     suspend fun getPlan(@Path("id") planId: String): StudyPlanDto
 
-    /** The latest confirmed or proposed plan; 404 if the user has none. */
+    /** v0.5 proposal: the confirmed plan in effect; 404 if the student has none. Suggested plans are only reached by id. */
     @GET("study-plans/current")
     suspend fun getCurrent(): StudyPlanDto
 
     /** Moves a PROPOSED plan to CONFIRMED; 409 if it is already confirmed. */
     @POST("study-plans/{id}/confirm")
     suspend fun confirm(@Path("id") planId: String): StudyPlanDto
+
+    /**
+     * v0.5 proposal: throws away a PROPOSED plan (204); 404 if unknown, 409 if it's confirmed. Returns a [Response]
+     * because 204 has no body.
+     */
+    @DELETE("study-plans/{id}")
+    suspend fun discard(@Path("id") planId: String): Response<Unit>
 }

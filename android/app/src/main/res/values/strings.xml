@@ -3,6 +3,7 @@
 
     <string name="nav_dashboard">Dashboard</string>
     <string name="nav_tasks">Tasks</string>
+    <string name="nav_plan">Plan</string>
     <string name="nav_chat">Assistant</string>
 
     <string name="action_retry">Retry</string>
@@ -27,6 +28,9 @@
     <string name="error_email_taken">An account with this email already exists. Sign in instead.</string>
     <string name="error_session_expired">Your session has expired. Please sign in again.</string>
     <string name="error_conversation_ended">This conversation is no longer available. Tap Retry to send your message in a new one.</string>
+    <string name="error_plan_expired">This suggested plan is no longer available. Create a new one.</string>
+    <string name="error_plan_timed_out">Planning is taking too long. Please try again later.</string>
+    <string name="error_plan_failed">The study plan couldn\'t be made. Please try again.</string>
 
     <string name="auth_sign_in_subtitle">Sign in to see your tasks and deadlines.</string>
     <string name="auth_sign_in">Sign in</string>
@@ -153,4 +157,99 @@
         <item quantity="one">Add %1$d task</item>
         <item quantity="other">Add %1$d tasks</item>
     </plurals>
+
+    <!-- Study plan (Sprint 3) -->
+    <string name="dashboard_plan_study">Plan my study time</string>
+    <string name="dashboard_today_plan">Today\'s study sessions</string>
+    <string name="dashboard_today_plan_none">No more study sessions today.</string>
+    <string name="dashboard_today_plan_error">Your study plan couldn\'t be loaded. %1$s</string>
+    <string name="plan_title">Study plan</string>
+    <string name="plan_free_times">Free times</string>
+    <string name="plan_new">New plan</string>
+    <string name="plan_refresh">Refresh study plan</string>
+    <string name="plan_empty">No study plan yet. Tap New plan to spread your open tasks over the coming days.</string>
+    <string name="plan_generating">Planning your study sessions…</string>
+    <string name="plan_generating_hint">This can take a minute. You can leave this screen; the suggested plan will be waiting here.</string>
+    <string name="plan_proposal_title">Suggested plan</string>
+    <string name="plan_proposal_hint">Nothing is saved until you confirm it. Confirming replaces your current plan.</string>
+    <string name="plan_confirm">Confirm plan</string>
+    <string name="plan_discard_title">Discard this suggested plan?</string>
+    <string name="plan_discard_message">Your current plan stays as it is.</string>
+    <string name="plan_notice_confirmed">Study plan saved</string>
+    <string name="plan_notice_discarded">Suggested plan discarded</string>
+    <string name="plan_period">%1$s – %2$s</string>
+    <string name="plan_deadlines_unavailable">Deadlines couldn\'t be loaded, so they aren\'t shown.</string>
+    <string name="plan_no_sessions">This plan has no study sessions.</string>
+    <string name="plan_day_today">Today, %1$s</string>
+    <string name="plan_day_tomorrow">Tomorrow, %1$s</string>
+    <string name="plan_deadline">Due %1$s: %2$s</string>
+    <string name="plan_deadline_date_only">Due this day: %1$s</string>
+    <string name="plan_session_time">%1$s–%2$s · %3$s</string>
+    <plurals name="plan_minutes">
+        <item quantity="one">%d min</item>
+        <item quantity="other">%d min</item>
+    </plurals>
+    <plurals name="plan_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <string name="plan_hours_minutes">%1$d h %2$d min</string>
+    <plurals name="plan_unscheduled_title">
+        <item quantity="one">%d task didn\'t fit</item>
+        <item quantity="other">%d tasks didn\'t fit</item>
+    </plurals>
+    <string name="plan_unscheduled_hint">Try a longer period, more daily study time or more free times.</string>
+
+    <string name="plan_create_title">New study plan</string>
+    <string name="plan_create_start">Create plan</string>
+    <string name="plan_create_period">Period</string>
+    <string name="plan_create_from">From %1$s</string>
+    <string name="plan_create_to">To %1$s</string>
+    <string name="plan_create_daily">Daily study time</string>
+    <string name="plan_create_daily_no_limit">No limit</string>
+    <string name="plan_create_free_times_none">No free times set. The planner uses %1$s–%2$s every day.</string>
+    <plurals name="plan_create_free_times_set">
+        <item quantity="one">Free times set on %d day a week.</item>
+        <item quantity="other">Free times set on %d days a week.</item>
+    </plurals>
+    <string name="plan_create_edit_free_times">Edit free times</string>
+    <string name="plan_create_tasks">Tasks</string>
+    <string name="plan_create_all_tasks">Plan all open tasks</string>
+    <string name="plan_create_no_open_tasks">You have no open tasks.</string>
+    <string name="plan_error_start_in_past">The plan can\'t start in the past.</string>
+    <string name="plan_error_end_before_start">The end date must be on or after the start date.</string>
+    <plurals name="plan_error_too_long">
+        <item quantity="one">A plan can cover at most %d day.</item>
+        <item quantity="other">A plan can cover at most %d days.</item>
+    </plurals>
+    <string name="plan_error_no_tasks">Choose at least one task.</string>
+    <plurals name="plan_error_too_many_tasks">
+        <item quantity="one">Choose at most %d task.</item>
+        <item quantity="other">Choose at most %d tasks.</item>
+    </plurals>
+
+    <string name="availability_hint">The planner only puts study sessions into these times.</string>
+    <string name="availability_hint_none">Add the times you\'re free to study each week. Without any, the planner uses %1$s–%2$s every day.</string>
+    <string name="availability_day_none">No free time</string>
+    <string name="availability_slot">%1$s–%2$s</string>
+    <string name="availability_add">Add time</string>
+    <string name="availability_add_for">Add free time on %1$s</string>
+    <string name="availability_add_title">Free time on %1$s</string>
+    <string name="availability_remove">Remove %1$s %2$s</string>
+    <string name="availability_from">From %1$s</string>
+    <string name="availability_to">To %1$s</string>
+    <string name="availability_pick_start">Start time</string>
+    <string name="availability_pick_end">End time</string>
+    <string name="availability_error_end">The end must be after the start.</string>
+    <plurals name="availability_error_too_short">
+        <item quantity="one">A free time must be at least %d minute long.</item>
+        <item quantity="other">A free time must be at least %d minutes long.</item>
+    </plurals>
+    <string name="availability_error_overlaps">This overlaps another free time on this day.</string>
+    <plurals name="availability_error_too_many">
+        <item quantity="one">At most %d free time per day.</item>
+        <item quantity="other">At most %d free times per day.</item>
+    </plurals>
+    <string name="availability_discard_title">Discard your changes?</string>
+    <string name="availability_discard_message">Your free times stay as they were.</string>
 </resources>

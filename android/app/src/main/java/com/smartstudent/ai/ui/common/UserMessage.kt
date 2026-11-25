@@ -23,6 +23,15 @@ sealed interface UserMessage {
 
     /** The backend no longer knows the chat's conversation; the next send starts a new one. */
     data object ConversationEnded : UserMessage
+
+    /** A suggested study plan is gone (older than 24 h, or discarded elsewhere). */
+    data object PlanExpired : UserMessage
+
+    /** The planner didn't finish within the time the app waits. */
+    data object PlanTimedOut : UserMessage
+
+    /** The planner failed without saying why. */
+    data object PlanFailed : UserMessage
 }
 
 fun Throwable.toUserMessage(): UserMessage = when (this) {
@@ -49,4 +58,7 @@ fun UserMessage.asString(): String = when (this) {
     UserMessage.EmailTaken -> stringResource(R.string.error_email_taken)
     UserMessage.SessionExpired -> stringResource(R.string.error_session_expired)
     UserMessage.ConversationEnded -> stringResource(R.string.error_conversation_ended)
+    UserMessage.PlanExpired -> stringResource(R.string.error_plan_expired)
+    UserMessage.PlanTimedOut -> stringResource(R.string.error_plan_timed_out)
+    UserMessage.PlanFailed -> stringResource(R.string.error_plan_failed)
 }
