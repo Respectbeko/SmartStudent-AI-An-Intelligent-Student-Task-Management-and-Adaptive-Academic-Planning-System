@@ -143,6 +143,7 @@ def api(settings: Settings, engine: Engine, fake_ai: FakeAIService) -> Iterator[
     )
     app = create_app(settings, ai_client=ai_client)
     app.dependency_overrides[get_db] = test_db
+    app.state.session_factory = factory  # the MCP tools' database
     with TestClient(app) as test_client:
         yield test_client
 
