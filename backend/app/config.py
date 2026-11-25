@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     # Agreed limits: 10 MB per uploaded file, proposals expire after 24 h.
     MAX_FILE_SIZE_BYTES: int = Field(default=10 * 1024 * 1024, gt=0)
     PROPOSAL_TTL_HOURS: int = Field(default=24, gt=0)
+    # Chat (contract v0.4): a conversation expires after this many days without
+    # a message (then 404), and the AI sees this many earlier messages.
+    CHAT_CONVERSATION_TTL_DAYS: int = Field(default=7, gt=0)
+    CHAT_HISTORY_MESSAGES: int = Field(default=10, ge=0, le=50)
 
     @field_validator("SECRET_KEY", "INTERNAL_API_KEY")
     @classmethod

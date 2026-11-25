@@ -11,7 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy import select
 
-from app.ai_client import AI, AIServiceError
+from app.ai_client import AI, AIServiceError, ExtractedTask
 from app.database import DbSession
 from app.deadlines import Deadline, DeadlineError, apply_deadline_patch, resolve_deadline
 from app.models import Document, DocumentStatus, ProposedTask, Student, Task, TaskStatus
@@ -55,6 +55,26 @@ def _own_task(db: DbSession, student: Student, task_id: str) -> Task:
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=TASK_NOT_FOUND)
     return task
+
+
+def new_proposal(student_id: uuid.UUID, found: ExtractedTask, expires_at: datetime) -> ProposedTask:
+    """A stored proposal for a task the AI found (tasks/extract and chat)."""
+    proposal = ProposedTask(
+        student_id=student_id,
+        title=found.title,
+        description=found.description,
+        course=found.course,
+        priority=found.priority,
+        category=found.category,
+        evidence=found.evidence,
+        # Set only for tasks found in a document (Sprint 4), never taken from the AI.
+        source_document_id=None,
+        expires_at=expires_at,
+    )
+    proposal.due_at = found.deadline.due_at
+    proposal.due_date_only = found.deadline.due_date_only
+    proposal.due_date = found.deadline.due_date
+    return proposal
 
 
 def _invalid(error: DeadlineError) -> HTTPException:
@@ -180,21 +200,7 @@ def extract_tasks(
     expires_at = datetime.now(timezone.utc) + timedelta(hours=settings.PROPOSAL_TTL_HOURS)
     proposals = []
     for found in extraction.tasks:
-        proposal = ProposedTask(
-            student_id=student.id,
-            title=found.title,
-            description=found.description,
-            course=found.course,
-            priority=found.priority,
-            category=found.category,
-            evidence=found.evidence,
-            # Set only for tasks found in a document (Sprint 4), never taken from the AI.
-            source_document_id=None,
-            expires_at=expires_at,
-        )
-        proposal.due_at = found.deadline.due_at
-        proposal.due_date_only = found.deadline.due_date_only
-        proposal.due_date = found.deadline.due_date
+        proposal = new_proposal(student.id, found, expires_at)
         db.add(proposal)
         proposals.append(proposal)
     db.commit()

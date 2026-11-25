@@ -20,6 +20,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     false,
 )
@@ -54,6 +55,11 @@ class DocumentStatus(enum.StrEnum):
     PROCESSING = "processing"
     READY = "ready"
     FAILED = "failed"
+
+
+class ChatRole(enum.StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
 
 
 def _enum_column(enum_class: type[enum.Enum], name: str) -> Enum:
@@ -113,6 +119,9 @@ class Student(Base):
         back_populates="student", cascade="all, delete-orphan", passive_deletes=True
     )
     documents: Mapped[list["Document"]] = relationship(
+        back_populates="student", cascade="all, delete-orphan", passive_deletes=True
+    )
+    conversations: Mapped[list["Conversation"]] = relationship(
         back_populates="student", cascade="all, delete-orphan", passive_deletes=True
     )
 
@@ -183,9 +192,15 @@ class ProposedTask(Base):
     confirmed_task_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("tasks.id", ondelete="SET NULL")
     )
+    # The chat reply that proposed it (null for tasks/extract). Deleting the
+    # conversation keeps the proposal until it expires.
+    chat_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("chat_messages.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
 
     student: Mapped[Student] = relationship(back_populates="proposed_tasks")
+    chat_message: Mapped["ChatMessage | None"] = relationship(back_populates="proposed_tasks")
 
     __table_args__ = (CheckConstraint(_DEADLINE_SHAPE, name="deadline_shape"),)
 
@@ -206,6 +221,65 @@ class ProposedTask(Base):
     @classmethod
     def _is_confirmed_expression(cls) -> ColumnElement[bool]:
         return cls.confirmed_at.is_not(None)
+
+
+class Conversation(Base):
+    """A chat conversation. It expires after CHAT_CONVERSATION_TTL_DAYS without a
+    message (contract v0.4); the API then answers 404 for it."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = _student_fk()
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+    last_message_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+
+    student: Mapped[Student] = relationship(back_populates="conversations")
+    messages: Mapped[list["ChatMessage"]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ChatMessage.position",
+    )
+
+
+class ChatMessage(Base):
+    """One message of a conversation: the student's or the assistant's reply.
+
+    Both are stored together, only after the AI answered, so every user message
+    has its reply right after it (`position` + 1).
+    """
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    student_id: Mapped[uuid.UUID] = _student_fk(index=False)
+    # Order within the conversation: 0, 1, 2, … (user, assistant, user, …).
+    position: Mapped[int] = mapped_column(Integer)
+    role: Mapped[ChatRole] = mapped_column(_enum_column(ChatRole, "chat_role"))
+    content: Mapped[str] = mapped_column(Text)
+    # The app's id for a user message, the same on every retry (contract v0.4).
+    client_message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
+    proposed_tasks: Mapped[list[ProposedTask]] = relationship(
+        back_populates="chat_message", order_by="ProposedTask.created_at"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "position", name="uq_chat_messages_position"),
+        # A retried message is found by the student's own id for it.
+        UniqueConstraint("student_id", "client_message_id", name="uq_chat_messages_client_message_id"),
+    )
+
+    @property
+    def citations(self) -> list[object]:
+        # Citations come with documents (Sprint 4); until then there are none.
+        return []
 
 
 class Availability(Base):

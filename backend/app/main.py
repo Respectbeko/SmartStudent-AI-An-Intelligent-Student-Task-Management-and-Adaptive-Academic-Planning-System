@@ -17,7 +17,7 @@ from app.ai_client import AIClient
 from app.config import Settings, get_settings
 from app.database import get_session_factory
 from app.errors import install_error_handlers
-from app.routers import auth, tasks
+from app.routers import auth, chat, tasks
 from app.routers.mcp_server import create_mcp_app, create_mcp_server
 
 VERSION = "0.3.0"
@@ -66,6 +66,7 @@ def create_app(settings: Settings | None = None, *, ai_client: AIClient | None =
     api.include_router(auth.router)
     api.include_router(auth.users_router)
     api.include_router(tasks.router)
+    api.include_router(chat.router)
     app.include_router(api)
     # Backend ⇄ AI service only (internal key), not part of the app's API.
     app.mount("/internal/v1", mcp_app)

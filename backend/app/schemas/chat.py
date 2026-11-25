@@ -1,12 +1,12 @@
 """AI chat bodies (contract "AI chat"; the app's ChatDtos.kt)."""
 
-import enum
 from datetime import datetime
 from typing import Annotated, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.models import ChatRole
 from app.schemas.proposal import ProposedTaskResponse
 
 # Agreed in v0.4: the app checks it before sending; the backend answers 422 above it.
@@ -17,11 +17,6 @@ DOCUMENT_IDS_MAX = 50
 EMPTY_REPLY_FALLBACK = "Sorry, I couldn't find an answer to that. Could you rephrase it?"
 
 
-class ChatRole(enum.StrEnum):
-    USER = "user"
-    ASSISTANT = "assistant"
-
-
 class ChatSendRequest(BaseModel):
     """POST chat/messages. Leave out conversation_id to start a new conversation."""
 
@@ -30,10 +25,10 @@ class ChatSendRequest(BaseModel):
     ]
     # Not parsed as a UUID: an unknown or malformed id gets the agreed 404
     # (the app then starts a new conversation), not a 422.
-    conversation_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    conversation_id: str | None = None
     # Omitted or null: all of the student's ready documents (contract v0.3).
     document_ids: Annotated[list[UUID], Field(max_length=DOCUMENT_IDS_MAX)] | None = None
-    # v0.4 proposal: the same id on every retry of one message. A repeat that
+    # Contract v0.4: the same id on every retry of one message. A repeat that
     # was already answered gets the stored reply instead of a second AI call.
     client_message_id: UUID | None = None
 

@@ -2,7 +2,7 @@
 
 FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (Draft v0.4).
 
-**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, plus the MCP server for the AI service. Chat comes next.
+**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, chat, and the MCP server for the AI service.
 
 ## Endpoints (under `/api/v1`)
 
@@ -16,6 +16,8 @@ FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the An
 | POST | `tasks` | `201` Task. |
 | GET / PATCH / DELETE | `tasks/{id}` | `404` for unknown, malformed or another student's ids. DELETE is `204`. |
 | POST | `tasks/extract` | `{"text"}` → the AI service → stored proposals (24 h). `{"document_id"}`: `404`/`409`, and `503` for a ready document until Sprint 4. `503` whenever the AI service fails. |
+| POST | `chat/messages` | `{"message", "conversation_id"?, "document_ids"?, "client_message_id"?}` → the AI service → `200 {"conversation_id", "reply"}`. `404` unknown, malformed, another student's or expired conversation (7 days without a message) · `409` another message of the conversation is being answered · `422` message blank or over 2000 characters · `503` the AI failed (nothing is saved). A repeated `client_message_id` gets the stored reply without a new AI call. |
+| GET | `chat/conversations/{id}/messages` | The conversation oldest first, each reply with its proposed tasks. `404` as above. |
 | POST | `tasks/proposals/confirm` | The student's edited fields, all or nothing: `404` unknown or not theirs, `409` already added, `410` expired. `201` with the tasks in request order. |
 
 Every endpoint except `health`, `auth/register` and `auth/login` needs `Authorization: Bearer <token>`; a missing, invalid or expired token (or one of a deleted account) is `401`, never `403`.
@@ -41,6 +43,10 @@ Headers, set by the AI service's code from the backend's request, never by the m
 - `X-Student-ID`: required, the student the call acts for; not a UUID is `400`, an unknown student a tool error.
 
 No tool takes a `student_id` argument, so a prompt injection can't make the model read another student's tasks. The client needs `mcp` 1.8 or later (streamable HTTP).
+
+### Chat
+
+`chat/messages` calls `POST {AI_SERVICE_URL}/internal/v1/chat` with `{"student_id", "conversation_id", "message", "history", "document_ids", "timezone", "current_time_utc"}` and reads `{"content", "proposals", "citations", "warnings"}` (agreed on issue #9). Both AI calls also send `X-Student-ID` and `X-Timezone`, which the AI service passes on to the MCP tools. `history` is the conversation's last `CHAT_HISTORY_MESSAGES` (10) messages, oldest first; the AI service stores nothing. Proposals are checked like `extract-tasks` and stored for 24 h, linked to the reply. Citations stay `[]` until documents exist (Sprint 4), and warnings are only logged. A reply without text and without proposals gets a fallback text. The student's message and the reply are stored together, only after the AI answered.
 
 ## Setup
 
@@ -84,14 +90,14 @@ TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@localhost:5432/
 backend/
   app/
     main.py        create_app(): the FastAPI app, routers under /api/v1
-    routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm),
+    routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm), chat.py (chat),
                    mcp_server.py (MCP tools for the AI service, /internal/v1/mcp)
     security.py    Argon2 passwords, JWT access tokens, get_current_student
     ai_client.py   the AI service client (extract-tasks) and its answer checks
     config.py      Settings from the environment / .env
     errors.py      422 bodies with messages for students
     database.py    engine, sessions (get_db), Base, UTCDateTime
-    models.py      Student, Task, ProposedTask, Availability, Document and the enums
+    models.py      Student, Task, ProposedTask, Conversation, ChatMessage, Availability, Document and the enums
     schemas/       request and response bodies (user, task, proposal, chat)
     deadlines.py   date-only deadlines and PATCH rules (pure functions)
     timezones.py   X-Timezone header → ZoneInfo (RequestZone dependency)
