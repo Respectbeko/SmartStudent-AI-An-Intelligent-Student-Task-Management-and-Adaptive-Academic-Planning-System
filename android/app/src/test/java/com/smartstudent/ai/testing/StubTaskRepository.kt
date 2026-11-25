@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.emptyFlow
 /** A [TaskRepository] whose operations are lambdas; anything a test doesn't set fails loudly. */
 class StubTaskRepository(
     private val observeAll: () -> Flow<List<Task>> = { emptyFlow() },
+    private val refresh: suspend () -> Unit = { unexpected("refreshTasks") },
     private val observeOne: (String) -> Flow<Task?> = { emptyFlow() },
     private val get: suspend (String) -> Task? = { unexpected("getTask") },
     private val create: suspend (TaskDraft) -> Task = { unexpected("createTask") },
@@ -20,6 +21,7 @@ class StubTaskRepository(
     private val confirm: suspend (List<ConfirmedProposal>) -> List<Task> = { unexpected("confirmProposals") },
 ) : TaskRepository {
     override fun observeTasks(): Flow<List<Task>> = observeAll()
+    override suspend fun refreshTasks() = refresh()
     override fun observeTask(id: String): Flow<Task?> = observeOne(id)
     override suspend fun getTask(id: String): Task? = get(id)
     override suspend fun createTask(draft: TaskDraft): Task = create(draft)

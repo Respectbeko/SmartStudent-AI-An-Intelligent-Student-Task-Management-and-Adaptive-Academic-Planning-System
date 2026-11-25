@@ -274,6 +274,38 @@ class NetworkTaskRepositoryTest {
     // --- Cache: writes show on open screens without another request ---
 
     @Test
+    fun `refreshTasks loads the list even while it's fresh, and the observed list shows the result`() = runTest {
+        enqueue(200, "[${taskJson("1")},${taskJson("2")}]")
+        val lists = collectAll(repository.observeTasks())
+        awaitLast(lists) { it.size == 2 }
+
+        // Still fresh (no time passed), but the student asked: task 2 was deleted and task 3 added on another device.
+        enqueue(200, "[${taskJson("1")},${taskJson("3")}]")
+        repository.refreshTasks()
+
+        awaitLast(lists) { list -> list.map(Task::id) == listOf("1", "3") }
+        assertEquals(2, server.requestCount)
+        assertEquals("/api/v1/tasks", server.takeRequest().target)
+        assertEquals("/api/v1/tasks", server.takeRequest().target)
+    }
+
+    @Test
+    fun `a failed refresh throws an AppException and keeps the cached list`() = runTest {
+        enqueue(200, "[${taskJson("1")},${taskJson("2")}]")
+        val lists = collectAll(repository.observeTasks())
+        awaitLast(lists) { it.size == 2 }
+
+        enqueue(503, """{"detail":"Database is down"}""")
+        val error = expectFailure<AppException.ServiceUnavailable> { repository.refreshTasks() }
+
+        assertEquals("Database is down", error.userMessage)
+        assertEquals(listOf("1", "2"), lists.last().map(Task::id))
+        // The list loaded before is still fresh, so the next screen doesn't ask the backend again.
+        assertEquals(listOf("1", "2"), repository.observeTasks().first().map(Task::id))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun `writes update an observed list without reloading it`() = runTest {
         enqueue(200, "[${taskJson("1")},${taskJson("2")}]")
         val lists = collectAll(repository.observeTasks())

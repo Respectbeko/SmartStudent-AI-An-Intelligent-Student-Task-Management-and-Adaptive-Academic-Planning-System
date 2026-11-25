@@ -70,6 +70,7 @@
     <string name="tasks_filter_open">Open</string>
     <string name="tasks_filter_done">Completed</string>
     <string name="tasks_empty">No tasks match this filter.</string>
+    <string name="tasks_refresh">Refresh tasks</string>
     <string name="task_due">Due %1$s</string>
     <string name="task_no_deadline">No deadline</string>
     <string name="task_detail_title">Task details</string>

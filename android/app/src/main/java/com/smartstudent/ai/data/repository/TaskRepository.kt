@@ -13,6 +13,12 @@ import kotlinx.coroutines.flow.Flow
 interface TaskRepository {
     fun observeTasks(): Flow<List<Task>>
 
+    /**
+     * Loads the task list from its source again, even if it was loaded moments ago, e.g. when the student pulls
+     * to refresh. Observed flows then show the result. On failure it throws and the observed data stays as it was.
+     */
+    suspend fun refreshTasks()
+
     /** Emits null when no task with [id] exists (or it was deleted). */
     fun observeTask(id: String): Flow<Task?>
 
