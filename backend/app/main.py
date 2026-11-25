@@ -1,29 +1,50 @@
-from contextlib import asynccontextmanager
-from fastapi import FastAPI
-from app.config import settings
-from app.database import Base, engine
-from app import models  # noqa: F401 - ensures models are registered with Base.metadata
+"""FastAPI application.
+
+Run locally (from `backend/`):  uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+The Android emulator then reaches it at http://10.0.2.2:8000/api/v1/.
+
+The schema is managed by Alembic (`alembic upgrade head`), not created at
+startup, so the app starts (and `health` answers) without touching the database.
+"""
+
+from fastapi import APIRouter, FastAPI
+
+from app.config import Settings, get_settings
+from app.errors import install_error_handlers
+
+VERSION = "0.1.0"
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Create PostgreSQL tables on application startup
-    Base.metadata.create_all(bind=engine)
-    yield
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    prefix = settings.API_V1_PREFIX
+    docs_enabled = settings.ENVIRONMENT != "production"
+
+    app = FastAPI(
+        title=settings.PROJECT_NAME,
+        version=VERSION,
+        openapi_url=f"{prefix}/openapi.json" if docs_enabled else None,
+        docs_url=f"{prefix}/docs" if docs_enabled else None,
+        redoc_url=None,
+    )
+    install_error_handlers(app)
+
+    api = APIRouter(prefix=prefix)
+
+    @api.get("/health", tags=["health"])
+    def health() -> dict[str, str]:
+        """Liveness check. No auth, no database."""
+        return {"status": "ok"}
+
+    app.include_router(api)
+    return app
 
 
-app = FastAPI(
-    title=settings.PROJECT_NAME,
-    version="0.4.0",
-    openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
-    lifespan=lifespan,
-)
-
-
-@app.get(f"{settings.API_V1_PREFIX}/health", tags=["Health"])
-def health_check():
-    return {
-        "status": "ok",
-        "service": "backend",
-        "version": "0.4.0",
-    }
+def __getattr__(name: str) -> FastAPI:
+    # `uvicorn app.main:app` builds the app on first access, so importing this
+    # module (e.g. in tests) doesn't require the environment to be configured.
+    if name == "app":
+        application = create_app()
+        globals()["app"] = application
+        return application
+    raise AttributeError(name)
