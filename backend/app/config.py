@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # Agreed in v0.4: 24 h tokens (`expires_in: 86400` in the login response).
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=1440, gt=0)
     AI_SERVICE_URL: str = "http://localhost:8001"
+    # How long the backend waits for the AI service. Below the app's 90 s, so
+    # the student gets the backend's 503 instead of a client timeout.
+    AI_TIMEOUT_SECONDS: float = Field(default=75, gt=0, le=85)
     # Agreed limits: 10 MB per uploaded file, proposals expire after 24 h.
     MAX_FILE_SIZE_BYTES: int = Field(default=10 * 1024 * 1024, gt=0)
     PROPOSAL_TTL_HOURS: int = Field(default=24, gt=0)

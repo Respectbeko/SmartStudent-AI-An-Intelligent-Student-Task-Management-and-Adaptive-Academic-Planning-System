@@ -2,7 +2,27 @@
 
 FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (Draft v0.4).
 
-**Sprint 1 (this code) is the foundation only:** settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. Auth, tasks, proposals, chat and MCP come in later sprints and build on it.
+**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals. Chat and MCP come next.
+
+## Endpoints (under `/api/v1`)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `health` | No auth, no database. |
+| POST | `auth/register` | `201` User · `409` taken email · `422` rules (password 8–128, name 2–100). |
+| POST | `auth/login` | JSON body. `200 {"access_token", "token_type": "bearer", "expires_in": 86400}` · `401` wrong email or password (same answer and timing for both). |
+| GET | `users/me` | The signed-in student. |
+| GET | `tasks?status=&course=` | The student's tasks by `due_at`, no deadline last. |
+| POST | `tasks` | `201` Task. |
+| GET / PATCH / DELETE | `tasks/{id}` | `404` for unknown, malformed or another student's ids. DELETE is `204`. |
+| POST | `tasks/extract` | `{"text"}` → the AI service → stored proposals (24 h). `{"document_id"}`: `404`/`409`, and `503` for a ready document until Sprint 4. `503` whenever the AI service fails. |
+| POST | `tasks/proposals/confirm` | The student's edited fields, all or nothing: `404` unknown or not theirs, `409` already added, `410` expired. `201` with the tasks in request order. |
+
+Every endpoint except `health`, `auth/register` and `auth/login` needs `Authorization: Bearer <token>`; a missing, invalid or expired token (or one of a deleted account) is `401`, never `403`.
+
+### AI service
+
+`tasks/extract` calls `POST {AI_SERVICE_URL}/internal/v1/extract-tasks` with the `X-Internal-API-Key` header and `{"student_id", "message", "timezone", "current_time_utc"}`, and reads `{"proposals": [...], "warnings": [...]}` (agreed on issue #9). `app/ai_client.py` treats the answer as untrusted: categories and priorities are lower-cased (unknown → `other`/`medium`), a deadline is a valid `due_date` (date only, 23:59 in `X-Timezone`) or a `due_at` with an offset, anything else is no deadline plus a warning, texts are cut to the API limits, and `source_document_id` is ignored for text. A failure of any kind (down, slower than `AI_TIMEOUT_SECONDS`, an error status, an unreadable answer) is a `503` with a student-readable `detail`, and nothing is saved.
 
 ## Setup
 
@@ -46,6 +66,9 @@ TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@localhost:5432/
 backend/
   app/
     main.py        create_app(): the FastAPI app, routers under /api/v1
+    routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm)
+    security.py    Argon2 passwords, JWT access tokens, get_current_student
+    ai_client.py   the AI service client (extract-tasks) and its answer checks
     config.py      Settings from the environment / .env
     errors.py      422 bodies with messages for students
     database.py    engine, sessions (get_db), Base, UTCDateTime
@@ -72,6 +95,7 @@ backend/
 - **Documents** (`documents`): `content_type` is the MIME type, `status` is `processing | ready | failed` (contract values), and there are `page_count` and `error_message`. `file_path` stays server-side.
 - **Errors**: `422` keeps FastAPI's `{"detail": [{"loc", "msg", "type"}]}` shape, because the app joins the `msg` values and shows them. `app/errors.py` writes each `msg` for a student (for example "Password must have at least 8 characters.") and leaves out `input`, so a rejected password is never echoed back. Write `HTTPException` details for students too.
 - **Sign-in** accepts any password up to 1024 characters, so a wrong one always gets `401` ("Wrong email or password" in the app), never a `422`.
+- **Passwords** are hashed with Argon2 (argon2-cffi), which, unlike bcrypt, has no 72-byte limit. Tokens are HS256 JWTs (PyJWT) with `sub`, `iat` and `exp`; a token without `exp` is refused.
 - **Chat** (`schemas/chat.py`, endpoint in a later sprint): `message` is at most 2000 characters after trimming (`422` above that). `conversation_id` isn't parsed as a UUID, so an unknown one gets the agreed `404`. `client_message_id` marks retries of the same message. An assistant reply may have empty `content` only when it proposes tasks; otherwise it gets a fallback text, because the app treats an empty reply as an error.
 - **`tasks/extract`** uses the contract names: `{"text"}` or `{"document_id"}` → `{"proposed_tasks", "warnings"}`.
 

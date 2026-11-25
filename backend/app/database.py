@@ -3,8 +3,9 @@
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any
+from typing import Annotated, Any
 
+from fastapi import Depends
 from sqlalchemy import DateTime, Engine, MetaData, create_engine, event
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -80,12 +81,19 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 def get_db() -> Iterator[Session]:
-    """FastAPI dependency: one session per request, closed afterwards."""
+    """FastAPI dependency: one session per request, closed afterwards.
+
+    Nothing is saved unless the endpoint commits; an error before the commit
+    rolls the whole request back.
+    """
     session = get_session_factory()()
     try:
         yield session
     finally:
         session.close()
+
+
+DbSession = Annotated[Session, Depends(get_db)]
 
 
 def __getattr__(name: str) -> object:

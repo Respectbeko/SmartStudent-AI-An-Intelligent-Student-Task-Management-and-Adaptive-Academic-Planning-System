@@ -1,0 +1,285 @@
+"""The backend's client for the AI service (Person Z).
+
+Interface agreed between Person J and Person Z on issue #9 (2026-11-25):
+
+    POST {AI_SERVICE_URL}/internal/v1/extract-tasks
+    X-Internal-API-Key: <INTERNAL_API_KEY>
+    {"student_id", "message", "timezone", "current_time_utc"}
+    → 200 {"proposals": [{"title", "due_date_only", "due_date", "due_at",
+                          "priority", "category", "description", "course",
+                          "evidence", "source_document_id"}],
+           "warnings": ["…"]}
+
+The AI's output is treated as untrusted input: every field is checked and
+normalized here (lower-case enums, dates, lengths), so nothing the model
+writes can break the API contract or the database. Any failure of the service
+(down, slow, an error, an unreadable answer) becomes an `AIServiceError`,
+which the routers return as `503` with a student-readable `detail`.
+"""
+
+import logging
+import re
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Annotated, Any, TypeVar
+from zoneinfo import ZoneInfo
+
+import httpx2
+from fastapi import Depends, Request
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from app.config import Settings
+from app.deadlines import Deadline, DeadlineError, end_of_day, to_utc
+from app.models import TaskCategory, TaskPriority
+from app.schemas.common import COURSE_MAX, DESCRIPTION_MAX, TITLE_MAX
+
+logger = logging.getLogger(__name__)
+
+EXTRACT_PATH = "/internal/v1/extract-tasks"
+
+AI_UNAVAILABLE = "The AI assistant isn't available right now. Please try again in a moment."
+
+# Caps on what one answer may add; the confirm endpoint takes at most 50 too.
+MAX_PROPOSALS = 50
+MAX_WARNINGS = 10
+WARNING_MAX = 300
+EVIDENCE_MAX = 2000
+
+E = TypeVar("E", TaskPriority, TaskCategory)
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+class AIServiceError(Exception):
+    """The AI service couldn't be used. `str(error)` is safe to show to the student."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(AI_UNAVAILABLE)
+        self.reason = reason  # for the logs only
+
+
+@dataclass(frozen=True)
+class ExtractedTask:
+    title: str
+    description: str | None
+    course: str | None
+    deadline: Deadline
+    priority: TaskPriority
+    category: TaskCategory
+    evidence: str | None
+
+
+@dataclass(frozen=True)
+class Extraction:
+    tasks: list[ExtractedTask]
+    warnings: list[str]
+
+
+class _AIProposal(BaseModel):
+    """One proposal as the AI sends it. Lenient on purpose: values are checked
+    and normalized afterwards, and unknown fields are ignored."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    title: str | None = None
+    description: str | None = None
+    course: str | None = None
+    due_at: str | None = None
+    due_date_only: bool | None = None
+    due_date: str | None = None
+    priority: str | None = None
+    category: str | None = None
+    evidence: str | None = None
+
+
+def _text(value: str | None, limit: int, *, one_line: bool = False) -> str | None:
+    """Trimmed and cut to `limit`; blank becomes None. `one_line` also joins
+    lines and repeated spaces (titles, courses, warnings)."""
+    if value is None:
+        return None
+    value = " ".join(value.split()) if one_line else value.strip()
+    return value[:limit].strip() or None
+
+
+def _enum(kind: type[E], value: str | None, default: E) -> E:
+    # The AI service may use other spellings ("Assignment"); the API uses the
+    # contract's lower-case values (Conventions → Enums).
+    if value:
+        try:
+            return kind(value.strip().lower())
+        except ValueError:
+            pass
+    return default
+
+
+def _parse_date(value: str | None) -> date | None:
+    if value is None or not _ISO_DATE.fullmatch(value.strip()):
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def _parse_instant(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        instant = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    # A time without an offset is never guessed (contract, Timestamps).
+    return instant if instant.tzinfo is not None else None
+
+
+def _deadline(proposal: _AIProposal, zone: ZoneInfo) -> tuple[Deadline, bool]:
+    try:
+        return _read_deadline(proposal, zone)
+    except (DeadlineError, OverflowError):  # a date out of range counts as unreadable
+        return Deadline.none(), True
+
+
+def _read_deadline(proposal: _AIProposal, zone: ZoneInfo) -> tuple[Deadline, bool]:
+    """The proposal's deadline, and whether a deadline it sent couldn't be read.
+
+    A date wins (date only, 23:59 in the student's zone); otherwise an instant
+    with an offset. Anything else is no deadline: the AI must never invent one.
+    """
+    day = _parse_date(proposal.due_date)
+    if day is None and proposal.due_date_only:
+        instant = _parse_instant(proposal.due_at)
+        day = to_utc(instant).astimezone(zone).date() if instant else None
+    if day is not None:
+        return Deadline(due_at=end_of_day(day, zone), due_date_only=True, due_date=day), False
+
+    instant = _parse_instant(proposal.due_at)
+    if instant is not None:
+        return Deadline(to_utc(instant), due_date_only=False, due_date=None), False
+
+    sent_something = bool((proposal.due_date or "").strip() or (proposal.due_at or "").strip())
+    return Deadline.none(), sent_something
+
+
+def parse_extraction(body: Any, zone: ZoneInfo) -> Extraction:
+    """Checks and normalizes the AI's answer. Raises AIServiceError if its shape is wrong."""
+    if not isinstance(body, dict):
+        raise AIServiceError("answer is not an object")
+    # `null` or a missing list means nothing was found.
+    raw_proposals = body.get("proposals") or []
+    if not isinstance(raw_proposals, list):
+        raise AIServiceError("proposals is not a list")
+    raw_warnings = body.get("warnings") or []
+    if not isinstance(raw_warnings, list):
+        raise AIServiceError("warnings is not a list")
+
+    warnings = [
+        text
+        for item in raw_warnings
+        if isinstance(item, str) and (text := _text(item, WARNING_MAX, one_line=True))
+    ][:MAX_WARNINGS]
+
+    tasks: list[ExtractedTask] = []
+    unreadable = 0
+    for item in raw_proposals:
+        try:
+            proposal = _AIProposal.model_validate(item)
+        except ValidationError:
+            unreadable += 1
+            continue
+        title = _text(proposal.title, TITLE_MAX, one_line=True)
+        if title is None:
+            unreadable += 1
+            continue
+        deadline, deadline_unreadable = _deadline(proposal, zone)
+        if deadline_unreadable:
+            warnings.append(f"The deadline of “{title}” couldn't be read, so it has none. Please add it.")
+        tasks.append(
+            ExtractedTask(
+                title=title,
+                description=_text(proposal.description, DESCRIPTION_MAX),
+                course=_text(proposal.course, COURSE_MAX, one_line=True),
+                deadline=deadline,
+                priority=_enum(TaskPriority, proposal.priority, TaskPriority.MEDIUM),
+                category=_enum(TaskCategory, proposal.category, TaskCategory.OTHER),
+                evidence=_text(proposal.evidence, EVIDENCE_MAX),
+            )
+        )
+
+    if unreadable:
+        if unreadable == 1:
+            warnings.append("1 suggestion from the assistant couldn't be read and was left out.")
+        else:
+            warnings.append(
+                f"{unreadable} suggestions from the assistant couldn't be read and were left out."
+            )
+    if len(tasks) > MAX_PROPOSALS:
+        warnings.append(f"Only the first {MAX_PROPOSALS} suggested tasks are shown.")
+        tasks = tasks[:MAX_PROPOSALS]
+    return Extraction(tasks=tasks, warnings=warnings)
+
+
+def _utc_iso(instant: datetime) -> str:
+    return instant.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class AIClient:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        timeout: float,
+        transport: httpx2.BaseTransport | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._timeout = timeout
+        self._transport = transport
+        self._clock = clock
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "AIClient":
+        return cls(settings.AI_SERVICE_URL, settings.INTERNAL_API_KEY, settings.AI_TIMEOUT_SECONDS)
+
+    def _post(self, path: str, body: dict[str, Any]) -> Any:
+        try:
+            with httpx2.Client(transport=self._transport, timeout=self._timeout) as client:
+                response = client.post(
+                    self._base_url + path,
+                    json=body,
+                    headers={"X-Internal-API-Key": self._api_key},
+                )
+        except httpx2.TimeoutException as error:
+            raise AIServiceError("timed out") from error
+        except httpx2.HTTPError as error:
+            raise AIServiceError(f"request failed: {type(error).__name__}") from error
+        if response.status_code != 200:
+            raise AIServiceError(f"answered {response.status_code}")
+        try:
+            return response.json()
+        except ValueError as error:
+            raise AIServiceError("answer is not JSON") from error
+
+    def extract_tasks(self, *, student_id: uuid.UUID, text: str, zone: ZoneInfo) -> Extraction:
+        """Proposed tasks in `text`. The current time and the student's zone let
+        the AI resolve relative dates like "next Friday"."""
+        body = {
+            "student_id": str(student_id),
+            "message": text,
+            "timezone": zone.key or "UTC",
+            "current_time_utc": _utc_iso(self._clock()),
+        }
+        try:
+            return parse_extraction(self._post(EXTRACT_PATH, body), zone)
+        except AIServiceError as error:
+            logger.warning("AI service: extract-tasks failed (%s)", error.reason)
+            raise
+
+
+def get_ai_client(request: Request) -> AIClient:
+    return request.app.state.ai_client
+
+
+AI = Annotated[AIClient, Depends(get_ai_client)]
