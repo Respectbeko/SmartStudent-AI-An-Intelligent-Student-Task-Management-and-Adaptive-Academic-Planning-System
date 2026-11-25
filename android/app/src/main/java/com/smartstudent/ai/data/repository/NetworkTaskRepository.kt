@@ -84,6 +84,12 @@ class NetworkTaskRepository(
         emitAll(cache.map { it.tasks.values.sortedWith(TaskDeadlineOrder) }.distinctUntilChanged())
     }
 
+    /**
+     * A list load that ignores freshness. It waits for a load that is already out (the same lock as
+     * [observeTasks]) and then loads again, because the student asked for data newer than that load.
+     */
+    override suspend fun refreshTasks() = listLoadLock.withLock { loadList() }
+
     override fun observeTask(id: String): Flow<Task?> = flow {
         if (!hasFresh(id)) load(id)
         emitAll(cache.map { it.tasks[id] }.distinctUntilChanged())
