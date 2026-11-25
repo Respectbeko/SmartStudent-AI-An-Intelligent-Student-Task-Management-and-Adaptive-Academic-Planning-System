@@ -84,7 +84,7 @@ docker compose exec db createdb -U smartstudent smartstudent_test
 TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@127.0.0.1:5432/smartstudent_test pytest
 ```
 
-Use `127.0.0.1` in database URLs, not `localhost`: `compose.yaml` publishes PostgreSQL on IPv4 only, and on Windows `localhost` tries IPv6 (`::1`) first, which can make every new connection take 30 s. If port 5432 is already taken by another PostgreSQL, change the host port in `compose.yaml` (e.g. `127.0.0.1:5433:5432`) and in the URLs.
+Use `127.0.0.1` in database URLs, not `localhost`: `compose.yaml` publishes PostgreSQL on IPv4 only, and on Windows `localhost` tries IPv6 (`::1`) first, which can make every new connection take 30 s. The same goes for `AI_SERVICE_URL` (default `http://127.0.0.1:8001`): through `localhost` each AI call took about 2 s longer. If port 5432 is already taken by another PostgreSQL, change the host port in `compose.yaml` (e.g. `127.0.0.1:5433:5432`) and in the URLs.
 
 ## Layout
 
