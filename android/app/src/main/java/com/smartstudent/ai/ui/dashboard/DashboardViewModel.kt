@@ -6,8 +6,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.smartstudent.ai.data.repository.AuthRepository
+import com.smartstudent.ai.data.repository.StudyPlanRepository
 import com.smartstudent.ai.data.repository.TaskRepository
 import com.smartstudent.ai.di.appContainer
+import com.smartstudent.ai.domain.model.StudyPlan
+import com.smartstudent.ai.domain.model.StudySession
 import com.smartstudent.ai.domain.model.Task
 import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.ui.common.UiState
@@ -17,6 +20,7 @@ import com.smartstudent.ai.ui.common.mapSuccess
 import com.smartstudent.ai.ui.common.toUserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +43,7 @@ data class DashboardSummary(
 class DashboardViewModel(
     repository: TaskRepository,
     private val authRepository: AuthRepository,
+    private val studyPlanRepository: StudyPlanRepository,
     private val clock: Clock = Clock.systemDefaultZone(),
 ) : ViewModel() {
 
@@ -58,7 +63,35 @@ class DashboardViewModel(
     /** Signing out only fails if the device can't write its storage; shown as a snackbar. */
     val signOutError: StateFlow<UserMessage?> = _signOutError.asStateFlow()
 
+    private val _todayPlan = MutableStateFlow<UiState<List<StudySession>>>(UiState.Loading)
+    private var todayPlanJob: Job? = null
+
+    /**
+     * The study sessions of the confirmed plan still ahead today. Empty means there's no confirmed plan;
+     * a Success with no sessions means the plan has nothing more today.
+     */
+    val todayPlan: StateFlow<UiState<List<StudySession>>> = _todayPlan.asStateFlow()
+
     fun retry() = reloadTrigger.update { it + 1 }
+
+    /**
+     * Loads today's sessions. The dashboard calls it each time it's shown, so a plan confirmed on the Plan tab
+     * shows on return; the sessions shown stay until the new ones arrive.
+     */
+    fun loadTodayPlan() {
+        todayPlanJob?.cancel()
+        todayPlanJob = viewModelScope.launch {
+            _todayPlan.value = try {
+                studyPlanRepository.getCurrentPlan()
+                    ?.let { UiState.Success(sessionsLeftToday(it, LocalDateTime.now(clock))) }
+                    ?: UiState.Empty
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UiState.Error(e.toUserMessage())
+            }
+        }
+    }
 
     /** The app shell switches to the sign-in screen once the session is gone. */
     fun signOut() {
@@ -81,7 +114,7 @@ class DashboardViewModel(
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val container = appContainer()
-                DashboardViewModel(container.taskRepository, container.authRepository)
+                DashboardViewModel(container.taskRepository, container.authRepository, container.studyPlanRepository)
             }
         }
     }
@@ -99,3 +132,10 @@ internal fun summarize(tasks: List<Task>, now: LocalDateTime, upcomingLimit: Int
         upcoming = notYetDue.sortedBy { (_, dueAt) -> dueAt }.map { (task, _) -> task }.take(upcomingLimit),
     )
 }
+
+/** [plan]'s sessions on [now]'s day that haven't ended yet, earliest first, at most [limit]. */
+internal fun sessionsLeftToday(plan: StudyPlan, now: LocalDateTime, limit: Int = 3): List<StudySession> =
+    plan.sessions
+        .filter { it.start.toLocalDate() == now.toLocalDate() && it.end.isAfter(now) }
+        .sortedBy { it.start }
+        .take(limit)

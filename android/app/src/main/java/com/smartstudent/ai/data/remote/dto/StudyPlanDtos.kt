@@ -49,4 +49,7 @@ data class StudyPlanDto(
     /** Overall AI summary of the plan, shown above the sessions. */
     val summary: String? = null,
     val unscheduled: List<UnscheduledTaskDto> = emptyList(),
+    /** v0.5 proposal: the period that was asked for ("YYYY-MM-DD"). Null from a backend that doesn't send it. */
+    @SerialName("start_date") val startDate: String? = null,
+    @SerialName("end_date") val endDate: String? = null,
 )

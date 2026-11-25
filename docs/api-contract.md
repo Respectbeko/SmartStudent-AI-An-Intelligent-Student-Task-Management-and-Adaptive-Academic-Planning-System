@@ -1,6 +1,6 @@
 # SmartStudent AI: API contract (Android ⇄ Backend)
 
-**Status:** v0.4 (2026-11-25), agreed for Sprint 2. v0.3 records Person Z's answers to the v0.2 open questions, v0.3.1 Person J's first answers, and v0.4 the answers in GitHub issues #3 (Person J) and #9 (Person Z), plus the backend decisions from 2026-11-25 (Person S now builds the backend together with Person J; see [Backend decisions](#backend-decisions-v04-2026-11-25)). The study-plan and document sections stay proposals until Sprints 3 and 4, and the web citation shape still needs Person Z. See the [changelog](#changelog).
+**Status:** v0.4 (2026-11-25), agreed for Sprint 2. v0.3 records Person Z's answers to the v0.2 open questions, v0.3.1 Person J's first answers, and v0.4 the answers in GitHub issues #3 (Person J) and #9 (Person Z), plus the backend decisions from 2026-11-25 (Person S now builds the backend together with Person J; see [Backend decisions](#backend-decisions-v04-2026-11-25)). The document section stays a proposal until Sprint 4, and the web citation shape still needs Person Z. **Draft v0.5 (2026-11-25)** adds the Sprint 3 proposals for study plans and free times, marked "(v0.5 proposal)"; Person S decided the backend side of them on 2026-11-25 (see [Backend decisions (v0.5)](#backend-decisions-v05-2026-11-25)); the planner's AI side still needs Person Z (see [Open questions](#open-questions-v05)). See the [changelog](#changelog).
 **Source of truth on the Android side:** `android/app/src/main/java/com/smartstudent/ai/data/remote/` (`dto/` and `api/`). The tests in `android/app/src/test/.../data/remote/` lock this format, so please raise changes here rather than diverging silently.
 
 Sections marked **Sprint 2** are needed first. Sprint 3 and 4 sections are early proposals and can change.
@@ -77,6 +77,7 @@ Each user only sees their own tasks.
   "priority": "low | medium | high",
   "status": "todo | in_progress | done",
   "category": "assignment | exam | project | quiz | presentation | other",   // new in v0.4
+  "estimated_minutes": 90,                   // v0.5: nullable, 15–1440; how long the student expects it to take
   "created_at": "2026-11-01T10:00:00Z",
   "updated_at": "2026-11-02T08:30:00Z"
 }
@@ -85,6 +86,9 @@ Each user only sees their own tasks.
 // status starts as "todo"
 {"title": "Essay", "description": null, "course": "HIST 110", "due_at": "2026-11-20T10:00:00Z",
  "due_date_only": false, "priority": "medium", "category": "assignment"}
+
+// v0.5: TaskCreate and TaskUpdate also take "estimated_minutes" (optional; null clears it on PATCH).
+// When it's null, the planner estimates from the priority (see Study plans).
 
 // TaskUpdate: any subset of the fields
 {"status": "done"}
@@ -195,12 +199,24 @@ Agreed in v0.4:
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `study-plans/generate` | `{"start_date": "2026-11-17", "end_date": "2026-11-23", "daily_study_minutes": 120, "task_ids": null}` | v0.3: `202 Job` of type `study_plan_generation`. On success the job's `result_id` is the new plan's id, with `status: "proposed"`. |
-| GET | `study-plans/{id}` | | `200 StudyPlan` · `404` (new in v0.3) |
-| GET | `study-plans/current` | | `200 StudyPlan` · `404` if none |
-| POST | `study-plans/{id}/confirm` | | `200 StudyPlan` with `status: "confirmed"` · `409` if already confirmed |
+| POST | `study-plans/generate` | `{"start_date": "2026-11-30", "end_date": "2026-12-06", "daily_study_minutes": 120, "task_ids": null}` | `202 Job` of type `study_plan_generation` · `422` for a request outside the limits below, or when there's nothing to plan. If the AI service is unavailable, the backend still makes the plan with its own rules (v0.5, see [Backend decisions](#backend-decisions-v05-2026-11-25)). On success the job's `result_id` is the new plan's id, with `status: "proposed"`. If the planner fails, the job is `failed` with a student-readable `error_message`. |
+| GET | `study-plans/{id}` | | `200 StudyPlan` · `404` unknown or another student's · `410` a proposed plan older than 24 h (v0.5 proposal) |
+| GET | `study-plans/current` | | `200 StudyPlan`, the **confirmed** plan in effect · `404` if the student has none (v0.5 proposal: never a proposed plan) |
+| POST | `study-plans/{id}/confirm` | | `200 StudyPlan` with `status: "confirmed"`; it replaces the previous confirmed plan · `404` · `409` if it's already confirmed · `410` expired |
+| DELETE | `study-plans/{id}` | | `204`: discards a **proposed** plan (v0.5 proposal) · `404` · `409` if it's confirmed. The app treats `404` as done. |
 
-`daily_study_minutes` and `task_ids` are optional (`null` means all open tasks).
+Request rules (v0.5 proposal; the app checks them before sending, the backend answers `422` with a student-readable `detail`):
+- `start_date` is today or later, in the request's `X-Timezone`. `end_date` is on or after `start_date`, and the period covers at most **14 days** (both ends included).
+- `daily_study_minutes` is optional: `null` or left out means no daily limit beyond the free times, otherwise 30–720.
+- `task_ids` is optional: `null` or left out means all of the student's open tasks; otherwise 1–100 ids of the student's own open tasks. Unknown ids are `422`.
+- Sessions are only placed in the student's [free times](#free-times-sprint-3-v05-proposal), in the request's time zone. Without any free times, the planner uses 09:00–21:00 every day.
+
+Plan rules (v0.5 proposal):
+- **The AI proposes, the student decides.** A generated plan is `proposed` and changes nothing until it's confirmed. Confirming makes it the student's plan and replaces the previous confirmed one (the backend may keep old plans as history; the app never shows them).
+- A proposed plan expires after **24 hours**, like proposed tasks: `GET` and `confirm` then answer `410`. Unconfirmed proposals can be discarded with `DELETE`.
+- `study-plans/current` returns only the confirmed plan. The app reaches a proposed plan through the job's `result_id` and keeps that id itself, so leaving the screen (or Android ending the app) doesn't lose it.
+- Sessions don't overlap, lie inside the plan's period and the student's free times, and end before the task's deadline. `start_at`/`end_at` are UTC with an offset, like every timestamp.
+- A session's `task_id` may point to a task that was deleted since; the app then shows the session without a link.
 
 ```json
 // StudyPlan
@@ -208,10 +224,12 @@ Agreed in v0.4:
   "id": "p1",
   "status": "proposed | confirmed",
   "created_at": "…",
+  "start_date": "2026-11-30",                       // v0.5 proposal: the period asked for
+  "end_date": "2026-12-06",
   "summary": "Front-loads the Linear Algebra set because it is due first.",  // nullable
   "sessions": [
     {"id": "s1", "task_id": "7f3c…", "title": "Problem set 4: exercises 4.1–4.3",
-     "start_at": "2026-11-17T15:00:00Z", "end_at": "2026-11-17T16:30:00Z",
+     "start_at": "2026-11-30T15:00:00Z", "end_at": "2026-11-30T16:30:00Z",
      "rationale": "Due tomorrow; highest priority."}   // task_id and rationale are nullable
   ],
   "unscheduled": [                                      // new in v0.2; [] when everything fit
@@ -221,7 +239,27 @@ Agreed in v0.4:
 }
 ```
 
-`unscheduled` is part of the scheduling result: open tasks the planner couldn't fit into the window. The app shows them as a warning under the sessions so the student can extend the window, raise the daily minutes or reprioritize.
+`unscheduled` is part of the scheduling result: open tasks the planner couldn't fit into the window. The app shows them as a warning under the sessions so the student can extend the window, raise the daily minutes or add free times. The app shows the plan day by day, together with the deadlines of the student's open tasks in its period (from `GET tasks`).
+
+## Free times (Sprint 3, v0.5 proposal)
+
+The student's weekly free times, which the planner fills with study sessions. They are **local wall-clock times** in the student's time zone (the request's `X-Timezone`), not UTC, so "Monday 09:00–12:00" stays 09:00–12:00 when daylight saving time starts or ends.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `availability` | | `200 {"slots": [AvailabilitySlot]}`, `[]` when none are set |
+| PUT | `availability` | `{"slots": [AvailabilitySlot]}` | `200 {"slots": [...]}` as saved; it **replaces** every slot · `422` for an invalid slot |
+
+```json
+// AvailabilitySlot
+{"day": "monday", "start_time": "09:00", "end_time": "12:00"}
+```
+
+- `day`: `monday | tuesday | wednesday | thursday | friday | saturday | sunday`.
+- `start_time`/`end_time`: `"HH:MM"`, 24-hour clock. The end is after the start on the same day (a slot can't cross midnight), and a slot lasts at least 15 minutes.
+- At most 6 slots per day. Slots on the same day may touch (`09:00–12:00` and `12:00–13:00`) but not overlap.
+- The backend sorts them by day (Monday first), then start time.
+- The `availabilities` table on `main` stores `day_of_week` 0–6 and times in UTC; with this proposal it would store the local times as sent, and the planner converts them with the student's time zone for each date.
 
 ## Jobs (agreed in v0.4)
 
@@ -383,11 +421,37 @@ Person S now builds the backend together with Person J, and decided the backend'
 | 8. Extraction jobs | Every document extraction is a `202 Job`; the result comes from `GET tasks/extract/{result_id}` for 24 hours. Sprint 4. |
 | 9. Backend ⇄ AI interface | `extract-tasks` implemented; `chat` as proposed on issue #9 (10 messages, 75 s backend timeout, `503` for the app on any failure). MCP: read-only `list_tasks`/`get_task` at `/internal/v1/mcp` (PR #20). |
 
-## Open questions (v0.4)
+## Backend decisions (v0.5, 2026-11-25)
+
+Person S decided the backend's v0.5 questions, because Person J is busy (he keeps his names and branches, and can still raise changes):
+
+| Former open question | Decision |
+|---|---|
+| 2. Study-plan limits | As drafted: start today or later, at most 14 days, `daily_study_minutes` `null` or 30–720, `task_ids` `null` or 1–100 own open tasks. `422` with a student-readable `detail` otherwise. |
+| 3. Current plan and expiry | As drafted: `study-plans/current` returns only the confirmed plan (`404` if none); proposed plans expire after 24 h (`410`); `DELETE study-plans/{id}` discards a proposed plan; confirming replaces the previous confirmed plan. |
+| 4. Free times | Local `"HH:MM"` times with weekday names, as in [Free times](#free-times-sprint-3-v05-proposal). The `availabilities` table changes to store them as sent (a migration from 0–6 and UTC). |
+| 6. Estimated effort | `estimated_minutes` joins Task, TaskCreate and TaskUpdate as an optional, nullable field (15–1440). The backend stores `null` when it isn't given (no default of 60, so the fallback below applies). Without it, the planner uses 180 / 120 / 60 minutes for high / medium / low priority. The app's task form adds the field in a later step. |
+| 7. Who plans (new) | **The backend schedules, the AI advises.** See below. |
+
+How a plan is made (decision 7):
+1. `study-plans/generate` checks the request, creates the job and answers `202`. The job loads the open tasks, the free times and the period.
+2. It asks the AI service for advice: an internal call (proposed name `POST /internal/v1/plan-advice`, details with Person Z on issue #9) with the tasks (id, title, course, category, priority, deadline, `estimated_minutes`), the period, the daily limit and the time zone. The AI may answer, per task, an order, the minutes it needs and a short rationale, plus a plan `summary`. Person Z's planning agents may read more through the read-only MCP tools (`list_tasks`, `get_task`, and a new read-only `get_availability` in local time).
+3. The backend's own scheduler places the sessions. It alone enforces the rules: sessions of at most 90 minutes with a 15-minute break after each, no overlaps, only inside the free times (or 09:00–21:00), within the daily limit, ending before the deadline. It writes the `unscheduled` reasons. AI answers are untrusted: unknown task ids are dropped, minutes are clamped to 15–1440.
+4. If the AI is unavailable, slow or answers something unusable, the backend schedules with its own order (earliest deadline first, then priority) and estimates, and the `summary` says the plan was made without the AI. The job still succeeds.
+5. The plan is saved as `proposed`. Nothing changes until the student confirms it.
+
+## Open questions (v0.5)
 
 1. **Web citations (Person Z, Sprint 4):** confirm the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal). The backend accepts it.
+5. **Plan advice (Person Z, issue #9 section D, questions 15–17):** the request and answer of the advice call above, the planning agents' handoffs, and how long advice takes on the 3B model (the backend would wait at most about 60 s before planning without it).
 
 ## Changelog
+
+**Draft v0.5 (2026-11-25)**, for Sprint 3 (all proposals, by Person S):
+- Study plans: request limits (`422`), `study-plans/current` returns only the confirmed plan, proposed plans expire after 24 h (`410`), `DELETE study-plans/{id}` discards a proposed plan, `StudyPlan` gains `start_date`/`end_date`, and session rules (no overlaps, inside free times, before the deadline).
+- New section Free times: `GET`/`PUT availability` with weekly slots in local time.
+- Open questions 2–6 added.
+- Backend decisions (v0.5) by Person S: questions 2–4 as drafted, optional `estimated_minutes` on tasks, and the backend schedules while the AI advises (new decision 7; `generate` no longer answers `503` when the AI is down). Open questions narrowed to 1 and 5 (Person Z).
 
 **v0.4 (2026-11-24)**, after Person J's answers in issue #3 and Person Z's in issue #9:
 - Deadlines: new `due_date` (`"YYYY-MM-DD"`) for date-only deadlines on Task, TaskCreate, TaskUpdate, ProposedTask and the confirm body. The backend computes `due_at` from it. `null` clears it on PATCH.

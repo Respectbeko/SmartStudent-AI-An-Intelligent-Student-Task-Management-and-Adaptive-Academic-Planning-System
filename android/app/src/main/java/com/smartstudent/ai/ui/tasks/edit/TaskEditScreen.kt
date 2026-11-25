@@ -1,6 +1,5 @@
 package com.smartstudent.ai.ui.tasks.edit
 
-import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,8 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,10 +28,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,7 +38,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -56,15 +49,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.smartstudent.ai.R
 import com.smartstudent.ai.domain.model.TaskDraft
 import com.smartstudent.ai.domain.model.TaskPriority
+import com.smartstudent.ai.ui.common.AppDatePickerDialog
+import com.smartstudent.ai.ui.common.AppTimePickerDialog
 import com.smartstudent.ai.ui.common.UiState
 import com.smartstudent.ai.ui.common.UiStateContent
 import com.smartstudent.ai.ui.common.asString
 import com.smartstudent.ai.ui.common.label
 import com.smartstudent.ai.ui.theme.SmartStudentTheme
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 @Composable
@@ -336,55 +329,16 @@ private fun DeadlineEditor(
     }
 
     if (pickDate) {
-        DeadlineDatePicker(initial = date, onDismiss = { pickDate = false }, onPick = { pickDate = false; onDateChange(it) })
+        AppDatePickerDialog(initial = date, onDismiss = { pickDate = false }, onPick = { pickDate = false; onDateChange(it) })
     }
     if (pickTime) {
-        DeadlineTimePicker(initial = time, onDismiss = { pickTime = false }, onPick = { pickTime = false; onTimeChange(it) })
+        AppTimePickerDialog(
+            initial = time ?: LocalTime.of(17, 0),
+            title = stringResource(R.string.task_deadline_pick_time),
+            onDismiss = { pickTime = false },
+            onPick = { pickTime = false; onTimeChange(it) },
+        )
     }
-}
-
-// The Material date picker works in UTC milliseconds at midnight; convert at the edge.
-private fun LocalDate.toPickerMillis(): Long = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-private fun Long.pickerMillisToDate(): LocalDate = Instant.ofEpochMilli(this).atOffset(ZoneOffset.UTC).toLocalDate()
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DeadlineDatePicker(initial: LocalDate?, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
-    val pickerState = rememberDatePickerState(initialSelectedDateMillis = (initial ?: LocalDate.now()).toPickerMillis())
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                onClick = { pickerState.selectedDateMillis?.let { onPick(it.pickerMillisToDate()) } ?: onDismiss() },
-                enabled = pickerState.selectedDateMillis != null,
-            ) { Text(stringResource(R.string.action_ok)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
-    ) {
-        DatePicker(state = pickerState)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DeadlineTimePicker(initial: LocalTime?, onDismiss: () -> Unit, onPick: (LocalTime) -> Unit) {
-    val start = initial ?: LocalTime.of(17, 0)
-    val pickerState = rememberTimePickerState(
-        initialHour = start.hour,
-        initialMinute = start.minute,
-        is24Hour = DateFormat.is24HourFormat(LocalContext.current),
-    )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.task_deadline_pick_time)) },
-        text = { TimePicker(state = pickerState) },
-        confirmButton = {
-            TextButton(onClick = { onPick(LocalTime.of(pickerState.hour, pickerState.minute)) }) {
-                Text(stringResource(R.string.action_ok))
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
-    )
 }
 
 @Preview(showSystemUi = true)
