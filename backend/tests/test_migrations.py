@@ -26,7 +26,8 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(engine: Eng
         command.upgrade(_alembic_config(engine, connection), "head")
 
     assert set(inspect(engine).get_table_names()) == {
-        "alembic_version", "students", "tasks", "proposed_tasks", "availabilities", "documents"
+        "alembic_version", "students", "tasks", "proposed_tasks", "availabilities", "documents",
+        "conversations", "chat_messages",
     }
     with engine.connect() as connection:
         diff = compare_metadata(

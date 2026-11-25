@@ -1,14 +1,22 @@
 """The backend's client for the AI service (Person Z).
 
-Interface agreed between Person J and Person Z on issue #9 (2026-11-25):
+Interface agreed on issue #9 (2026-11-25):
 
     POST {AI_SERVICE_URL}/internal/v1/extract-tasks
-    X-Internal-API-Key: <INTERNAL_API_KEY>
+    X-Internal-API-Key: <INTERNAL_API_KEY>, X-Student-ID, X-Timezone
     {"student_id", "message", "timezone", "current_time_utc"}
     → 200 {"proposals": [{"title", "due_date_only", "due_date", "due_at",
                           "priority", "category", "description", "course",
                           "evidence", "source_document_id"}],
            "warnings": ["…"]}
+
+    POST {AI_SERVICE_URL}/internal/v1/chat           (same headers)
+    {"student_id", "conversation_id", "message", "history": [{"role", "content"}],
+     "document_ids", "timezone", "current_time_utc"}
+    → 200 {"content", "proposals": [same fields], "citations", "warnings"}
+
+The AI service passes X-Student-ID and X-Timezone on to the backend's MCP tools,
+so the model never chooses whose data it reads.
 
 The AI's output is treated as untrusted input: every field is checked and
 normalized here (lower-case enums, dates, lengths), so nothing the model
@@ -39,6 +47,9 @@ from app.schemas.common import COURSE_MAX, DESCRIPTION_MAX, TITLE_MAX
 logger = logging.getLogger(__name__)
 
 EXTRACT_PATH = "/internal/v1/extract-tasks"
+CHAT_PATH = "/internal/v1/chat"
+# A reply longer than this is cut (the app shows plain text).
+REPLY_MAX = 20_000
 
 AI_UNAVAILABLE = "The AI assistant isn't available right now. Please try again in a moment."
 
@@ -74,6 +85,21 @@ class ExtractedTask:
 
 @dataclass(frozen=True)
 class Extraction:
+    tasks: list[ExtractedTask]
+    warnings: list[str]
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    """One earlier message of the conversation, sent as history."""
+
+    role: str  # "user" | "assistant"
+    content: str
+
+
+@dataclass(frozen=True)
+class ChatAnswer:
+    content: str
     tasks: list[ExtractedTask]
     warnings: list[str]
 
@@ -167,6 +193,31 @@ def parse_extraction(body: Any, zone: ZoneInfo) -> Extraction:
     """Checks and normalizes the AI's answer. Raises AIServiceError if its shape is wrong."""
     if not isinstance(body, dict):
         raise AIServiceError("answer is not an object")
+    return _parse_proposals(body, zone)
+
+
+def parse_chat_answer(body: Any, zone: ZoneInfo) -> ChatAnswer:
+    """The chat answer: text plus proposals checked exactly like extract-tasks.
+
+    Citations are ignored until documents exist (Sprint 4); the contract's
+    ChatMessage has no warnings, so they are only logged.
+    """
+    if not isinstance(body, dict):
+        raise AIServiceError("answer is not an object")
+    content = body.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        raise AIServiceError("content is not a string")
+    extraction = _parse_proposals(body, zone)
+    return ChatAnswer(
+        content=content.strip()[:REPLY_MAX].strip(),
+        tasks=extraction.tasks,
+        warnings=extraction.warnings,
+    )
+
+
+def _parse_proposals(body: dict[str, Any], zone: ZoneInfo) -> Extraction:
     # `null` or a missing list means nothing was found.
     raw_proposals = body.get("proposals") or []
     if not isinstance(raw_proposals, list):
@@ -251,22 +302,24 @@ class AIClient:
             max_concurrent_calls=settings.AI_MAX_CONCURRENT_CALLS,
         )
 
-    def _post(self, path: str, body: dict[str, Any]) -> Any:
+    def _post(self, path: str, body: dict[str, Any], student_id: uuid.UUID, zone: ZoneInfo) -> Any:
         if not self._slots.acquire(blocking=False):
             raise AIServiceError("too many calls at once")
         try:
-            return self._send(path, body)
+            return self._send(path, body, student_id, zone)
         finally:
             self._slots.release()
 
-    def _send(self, path: str, body: dict[str, Any]) -> Any:
+    def _send(self, path: str, body: dict[str, Any], student_id: uuid.UUID, zone: ZoneInfo) -> Any:
+        headers = {
+            "X-Internal-API-Key": self._api_key,
+            # Passed on by the AI service to the backend's MCP tools (issue #9).
+            "X-Student-ID": str(student_id),
+            "X-Timezone": zone.key or "UTC",
+        }
         try:
             with httpx2.Client(transport=self._transport, timeout=self._timeout) as client:
-                response = client.post(
-                    self._base_url + path,
-                    json=body,
-                    headers={"X-Internal-API-Key": self._api_key},
-                )
+                response = client.post(self._base_url + path, json=body, headers=headers)
         except httpx2.TimeoutException as error:
             raise AIServiceError("timed out") from error
         except httpx2.HTTPError as error:
@@ -288,10 +341,40 @@ class AIClient:
             "current_time_utc": _utc_iso(self._clock()),
         }
         try:
-            return parse_extraction(self._post(EXTRACT_PATH, body), zone)
+            return parse_extraction(self._post(EXTRACT_PATH, body, student_id, zone), zone)
         except AIServiceError as error:
             logger.warning("AI service: extract-tasks failed (%s)", error.reason)
             raise
+
+    def chat(
+        self,
+        *,
+        student_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        message: str,
+        history: list[ChatTurn],
+        document_ids: list[uuid.UUID] | None,
+        zone: ZoneInfo,
+    ) -> ChatAnswer:
+        """The assistant's answer to `message`. `history` is the conversation so
+        far, oldest first; the AI service stores nothing itself."""
+        body = {
+            "student_id": str(student_id),
+            "conversation_id": str(conversation_id),
+            "message": message,
+            "history": [{"role": turn.role, "content": turn.content} for turn in history],
+            "document_ids": None if document_ids is None else [str(i) for i in document_ids],
+            "timezone": zone.key or "UTC",
+            "current_time_utc": _utc_iso(self._clock()),
+        }
+        try:
+            answer = parse_chat_answer(self._post(CHAT_PATH, body, student_id, zone), zone)
+        except AIServiceError as error:
+            logger.warning("AI service: chat failed (%s)", error.reason)
+            raise
+        if answer.warnings:
+            logger.info("AI service: chat answer had %d warnings", len(answer.warnings))
+        return answer
 
 
 def get_ai_client(request: Request) -> AIClient:
