@@ -3,7 +3,7 @@
 Database tests run on in-memory SQLite by default. Set TEST_DATABASE_URL to run
 them on another database, e.g. the PostgreSQL from compose.yaml:
 
-    TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@localhost:5432/smartstudent_test
+    TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@127.0.0.1:5432/smartstudent_test
 
 That database is emptied by the tests; never point it at real data.
 """
