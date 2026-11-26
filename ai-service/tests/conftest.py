@@ -18,8 +18,16 @@ def _ollama_reachable() -> bool:
         return False
     if response.status_code != 200:
         return False
-    models = {model.get("name") for model in response.json().get("models", [])}
-    return config.OLLAMA_MODEL in models
+    try:
+        models = {
+            model.get("name") for model in response.json().get("models", [])
+        }
+    except (ValueError, AttributeError):
+        return False
+    # Ollama lists a model pulled without a tag as "<name>:latest".
+    return bool(
+        {config.OLLAMA_MODEL, f"{config.OLLAMA_MODEL}:latest"} & models
+    )
 
 
 def pytest_configure(config):

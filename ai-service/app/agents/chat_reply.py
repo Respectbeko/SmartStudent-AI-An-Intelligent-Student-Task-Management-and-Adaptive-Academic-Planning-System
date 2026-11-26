@@ -57,8 +57,9 @@ SYSTEM_PROMPT = (
 _FENCE = re.compile(r"^\s*```[^\n]*$", re.MULTILINE)
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+", re.MULTILINE)
 _BULLET = re.compile(r"^(\s*)[*•]\s+", re.MULTILINE)
-# Only **bold**: "__" also appears in code such as Python's __init__.
-_EMPHASIS = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
+# Only **bold** around words, on one line. "__" appears in code such as
+# Python's __init__, and "**" in code and maths (2**3, f(**kwargs)).
+_EMPHASIS = re.compile(r"(?<![\w*(])\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*(?![\w*])")
 _BLANK_LINES = re.compile(r"\n{3,}")
 
 
