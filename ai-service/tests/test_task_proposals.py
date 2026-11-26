@@ -1,0 +1,299 @@
+
+import json
+from types import SimpleNamespace
+
+from app.agents import task_extraction
+
+
+def test_extract_task_proposals(monkeypatch):
+    fake_response = {
+        "proposals": [
+            {
+                "title": "Database Project",
+                "description": None,
+                "course": "Database Systems",
+                "category": "Project",
+                "priority": "high",
+                "due_date": "2026-12-04",
+                "due_date_only": True,
+                "due_at": None,
+                "evidence": "Database project by December 4",
+                "source_document_id": None,
+            }
+        ],
+        "warnings": [],
+    }
+
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            self.host = host
+            self.timeout = timeout
+
+        def chat(self, **kwargs):
+            return SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(fake_response)
+                )
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+    result = task_extraction.extract_task_proposals(
+        student_text="I have a Database Systems project due December 4. It is high priority.",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    assert len(result.proposals) == 1
+    assert result.proposals[0].title == "Database Project"
+    assert result.proposals[0].category == "Project"
+    assert result.proposals[0].priority == "high"
+    assert result.proposals[0].due_date == "2026-12-04"
+    assert result.proposals[0].due_date_only is True
+    assert result.proposals[0].evidence is None
+    assert result.warnings == []
+
+    print("\n--- TEST 1: SUCCESSFUL TASK EXTRACTION ---")
+    print(result.proposals[0].model_dump_json(indent=4))
+    print("Warnings:", result.warnings)
+
+
+def test_extract_task_proposal_without_deadline(monkeypatch):
+    fake_response = {
+        "proposals": [
+            {
+                "title": "Database Exam Preparation",
+                "description": None,
+                "course": "Database Systems",
+                "category": "Exam",
+                "priority": "medium",
+                "due_date": None,
+                "due_date_only": False,
+                "due_at": None,
+                "evidence": "I need to prepare for my Database Systems exam",
+                "source_document_id": None,
+            }
+        ],
+        "warnings": [],
+    }
+
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            self.host = host
+            self.timeout = timeout
+
+        def chat(self, **kwargs):
+            return SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(fake_response)
+                )
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+    result = task_extraction.extract_task_proposals(
+        student_text="I need to prepare for my Database Systems exam.",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    assert len(result.proposals) == 1
+
+    proposal = result.proposals[0]
+
+    assert proposal.title == "Database Exam Preparation"
+    assert proposal.category == "Exam"
+    assert proposal.due_date is None
+    assert proposal.due_date_only is False
+    assert proposal.due_at is None
+    assert result.warnings == []
+
+    print("\n--- TEST 2: TASK WITHOUT DEADLINE ---")
+    print(proposal.model_dump_json(indent=4))
+    print("Warnings:", result.warnings)
+
+
+def test_extract_task_proposals_empty_message(monkeypatch):
+    def unexpected_client_call(*args, **kwargs):
+        raise AssertionError(
+            "Ollama should not be called for an empty message."
+        )
+
+    monkeypatch.setattr(
+        task_extraction,
+        "Client",
+        unexpected_client_call,
+    )
+
+    result = task_extraction.extract_task_proposals(
+        student_text="",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    assert result.proposals == []
+    assert result.warnings == []
+
+    print("\n--- TEST 3: EMPTY MESSAGE ---")
+    print("Proposals:", result.proposals)
+    print("Warnings:", result.warnings)
+    print("Ollama called: No")
+
+
+def test_extract_task_proposals_invalid_response(monkeypatch):
+    fake_response = {
+        "proposals": [
+            {
+                "title": "Database Project",
+                "category": "Homework",
+                "priority": "high",
+            }
+        ],
+        "warnings": [],
+    }
+
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            self.host = host
+            self.timeout = timeout
+
+        def chat(self, **kwargs):
+            return SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(fake_response)
+                )
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+    result = task_extraction.extract_task_proposals(
+        student_text="I have a Database Project.",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    # An unknown category is not a reason to lose the task: it becomes null
+    # and the backend uses its default ("other").
+    assert len(result.proposals) == 1
+    assert result.proposals[0].title == "Database Project"
+    assert result.proposals[0].category is None
+    assert result.proposals[0].priority == "high"
+    assert result.warnings == []
+
+    print("\n--- TEST 4: UNKNOWN CATEGORY ---")
+    print("Proposals:", result.proposals)
+    print("Warnings:", result.warnings)
+
+
+def test_build_time_context_istanbul_timezone():
+    result = task_extraction._build_time_context(
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    assert "2026-11-25T09:00:00+00:00" in result
+    assert "Europe/Istanbul" in result
+    assert "2026-11-25T12:00:00+03:00" in result
+
+    print("\n--- TEST 5: TIMEZONE CONVERSION ---")
+    print(result)
+
+
+def _fake_ollama(monkeypatch, response):
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            pass
+
+        def chat(self, **kwargs):
+            return SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps(response))
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+
+def _extract():
+    return task_extraction.extract_task_proposals(
+        student_text="I have some tasks.",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+
+def test_one_unreadable_proposal_keeps_the_others(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        {
+            "proposals": [
+                {"title": "Physics Exam", "due_date": "2026-12-04"},
+                {"title": "Lab Report", "due_at": "2026-12-05T10:00:00"},
+                {"title": "   "},
+                "not an object",
+            ],
+            "warnings": [],
+        },
+    )
+
+    result = _extract()
+
+    assert [p.title for p in result.proposals] == ["Physics Exam"]
+    assert result.warnings == [
+        "3 suggested tasks couldn't be read and were left out."
+    ]
+
+
+def test_enum_spellings_are_normalised(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        {
+            "proposals": [
+                {"title": "OS Exam", "category": "exam", "priority": "High"},
+                {"title": "Essay", "category": "ASSIGNMENT", "priority": "urgent"},
+            ],
+            "warnings": [],
+        },
+    )
+
+    result = _extract()
+
+    assert [(p.category, p.priority) for p in result.proposals] == [
+        ("Exam", "high"),
+        ("Assignment", None),
+    ]
+    assert result.warnings == []
+
+
+def test_date_wins_when_both_deadline_fields_are_sent(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        {
+            "proposals": [
+                {
+                    "title": "DB Report",
+                    "due_date": "2026-12-05",
+                    "due_at": "2026-12-05T23:59:00+03:00",
+                    "due_date_only": False,
+                },
+                {"title": "Quiz", "due_date": "", "due_at": ""},
+            ],
+            "warnings": [],
+        },
+    )
+
+    report, quiz = _extract().proposals
+
+    assert (report.due_date, report.due_at, report.due_date_only) == (
+        "2026-12-05", None, True,
+    )
+    assert (quiz.due_date, quiz.due_at, quiz.due_date_only) == (
+        None, None, False,
+    )
+
+
+def test_answer_that_is_not_an_object_gives_one_warning(monkeypatch):
+    _fake_ollama(monkeypatch, ["not", "an", "object"])
+
+    result = _extract()
+
+    assert result.proposals == []
+    assert result.warnings == [task_extraction.UNREADABLE_RESPONSE_WARNING]

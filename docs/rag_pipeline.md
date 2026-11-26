@@ -1,4 +1,6 @@
-# SmartStudent AI — Initial RAG Pipeline
+# SmartStudent AI — RAG Pipeline Architecture
+
+> **Current Implementation Status (Sprint 2):** Planned for **Sprint 4**. In Sprint 2, `ai-service/app/rag/` exists as a placeholder directory, and `ChatRequest.document_ids` / `ChatResponse.citations` (`[]`) are reserved in `app/schemas/chat.py` to match the backend API contract. Document ingestion, OCR/vision, embeddings, and retrieval are not yet implemented.
 
 ## 1. Purpose and Scope
 
@@ -12,7 +14,7 @@ The goal is to provide students with an academic assistant that can understand t
 
 ### 1.2 Supported Input Formats
 
-The initial design supports:
+The design supports:
 
 - PDF documents.
 - Microsoft Word documents (DOCX).
@@ -23,66 +25,71 @@ The system must support both text-based and image-based academic content, includ
 
 ### 1.3 Scope
 
-The initial RAG architecture covers:
+The RAG architecture covers:
 
-- Document upload and processing.
+- Processing uploaded academic files received through an authenticated backend-to-AI-service integration contract.
 - Text, table, and image-content extraction.
 - OCR and visual understanding.
 - Document chunking and embeddings.
 - Vector storage and semantic retrieval.
 - Automatic external web retrieval.
 - Source attribution and grounded answer generation.
-- Document ownership, versioning, and deletion.
-
-The initial task defines the architecture and technical decisions. Full implementation and integration will take place in later development tasks.
+- Document version invalidation and vector cleanup upon document replacement or deletion.
 
 ## 2. System Architecture
 
 ### 2.1 Overview
 
-The RAG system uses a modular architecture coordinated by the LangGraph orchestrator.
+The RAG system uses a modular architecture inside `ai-service/app/rag/`, coordinated by the central AI orchestrator.
 
-Document processing, embedding generation, vector storage, document retrieval, and web retrieval are handled by separate components.
-
-The orchestrator coordinates these components and provides relevant information to the appropriate AI agent.
+Document upload, file storage (`file_path`), and document metadata (`documents` table: `content_type`, `status: processing | ready | failed`, `page_count`, `error_message`) are owned by the FastAPI backend (`backend/`). The AI service processes the files, manages chunk embeddings and retrieval, and returns grounded answers, citations, and processing outcomes to the backend.
 
 ### 2.2 Main Components
 
-| Component | Responsibility |
-|---|---|
-| Document Upload | Receives academic documents from students. |
-| Document Processors | Extract text, tables, and images from supported formats. |
-| OCR Component | Extracts text from scanned documents and images. |
-| Vision Component | Interprets diagrams, charts, graphs, and other visual content. |
-| Chunking Component | Divides extracted content into manageable sections. |
-| Embedding Component | Converts text chunks into numerical vectors. |
-| ChromaDB | Stores embeddings, document chunks, and associated metadata. |
-| Document Retrieval | Searches uploaded academic materials for relevant information. |
-| Web Retrieval | Searches external internet sources when additional information is required. |
-| LangGraph Orchestrator | Coordinates retrieval and provides relevant context to AI agents. |
-| AI Agents | Use retrieved information to answer questions and perform academic tasks. |
+| Component | Owner | Responsibility |
+|---|---|---|
+| Document Upload & Metadata | Backend (`backend/`) | Receives uploads, stores original files server-side, owns `documents` metadata and status (`processing \| ready \| failed`) |
+| Document Processors | AI Service (`app/rag/`) | Extract text, tables, and embedded images from PDF, DOCX, XLSX, and image formats |
+| OCR Component | AI Service (`app/rag/`) | Extracts readable text from scanned documents and images |
+| Vision Component | AI Service (`app/rag/`) | Separate configurable vision-capable component that interprets diagrams, charts, graphs, and visual content into text descriptions |
+| Chunking Component | AI Service (`app/rag/`) | Divides extracted content into manageable sections while preserving structure |
+| Embedding Component | AI Service (`app/rag/`) | Converts text chunks into numerical vectors via a configurable embedding model |
+| Vector Store (ChromaDB) | AI Service (`app/rag/`) | Stores embeddings, document chunks, and ownership/location metadata |
+| Document Retrieval | AI Service (`app/rag/`) | Searches uploaded academic materials filtered by `student_id` and optional `course_id`/`document_ids` |
+| Web Retrieval | AI Service (`app/rag/`) | Searches external internet sources when uploaded documents are insufficient |
+| AI Orchestrator & Agents | AI Service (`app/agents/`) | Coordinates retrieval and generates answers with clear source attribution |
 
 ### 2.3 High-Level Processing Flow
 
-1. A student uploads an academic document.
-2. The appropriate document processor extracts its content.
-3. OCR and vision processing handle scanned text and visual information when necessary.
-4. Extracted content is converted into a common document representation.
-5. Content is divided into chunks while preserving useful context and source references.
-6. The embedding component generates vectors using the selected embedding model.
-7. Chunks, embeddings, and metadata are stored in ChromaDB.
-8. When a student asks a question, the LangGraph orchestrator coordinates document retrieval.
-9. If the retrieved information is insufficient, the orchestrator automatically initiates web retrieval.
-10. Relevant information is provided to the appropriate AI agent.
-11. The agent generates an answer with clear source attribution.
+1. A student uploads an academic document to the backend API.
+2. The backend stores the file server-side, records metadata (`status="processing"`), and triggers AI-service document processing through an agreed internal endpoint.
+3. The AI service retrieves the document content through an authenticated, student-scoped access mechanism.
+4. The appropriate document processor extracts text, tables, and embedded images.
+5. OCR and vision processing handle scanned text and visual information when necessary.
+6. Extracted content is converted into a common document representation.
+7. Content is divided into chunks while preserving structural context and source references.
+8. The embedding component generates vectors using the configured embedding model.
+9. Chunks, embeddings, and metadata are stored in the vector database, and the AI service reports processing completion or failure back to the backend so the backend can update the document's `ready` or `failed` status.
+10. When a student asks a question via `POST /internal/v1/chat`, the orchestrator coordinates document retrieval filtered to that student.
+11. If retrieved document chunks are insufficient, the orchestrator automatically initiates external web retrieval.
+12. The Academic Assistant Agent generates an answer with structured `citations` distinguishing document sources from external web sources.
+
+#### Secure File-Access & Service Boundary Rules
+- **No shared local filesystem assumption:** The AI service must not assume direct access to the backend's local filesystem (`file_path`) or accept arbitrary filesystem paths in requests.
+- **Authenticated, student-scoped access:** File transfer or retrieval between the backend and AI service must be authenticated (`X-Internal-API-Key`) and strictly restricted to the document belonging to the requesting `student_id`.
+
+#### Document-Processing API Contract (Sprint 4 Coordination Item)
+Before implementing Sprint 4 ingestion, the AI-service and backend developers must agree on the internal document-processing contract:
+- **Trigger endpoint:** Which internal endpoint initiates document processing (e.g., `POST /internal/v1/documents/process`).
+- **Request payload & file transfer:** What metadata the backend sends (`document_id`, `student_id`, `content_type`, filename, version) and how file bytes or authenticated download streams are passed.
+- **Result reporting & status ownership:** The backend remains the sole owner of `documents` metadata and database status (`processing | ready | failed`), while the AI service reports processing results (extracted `page_count`, chunk count, or structured `error_message`) through the agreed internal response/callback contract.
+- **Retry semantics:** How failed processing jobs are retried without leaving orphaned or duplicate chunks in ChromaDB.
 
 ### 2.4 Modular Design
 
 Each document format has its own processing component, but all processors produce a common output structure.
 
-This allows individual components to be replaced or upgraded without requiring changes to the entire RAG pipeline.
-
-The embedding model and vector database should also remain configurable to support future improvements.
+This allows individual processors, OCR/vision backends, embedding models, or vector stores to be replaced or upgraded without redesigning the entire RAG pipeline.
 
 ## 3. Document Processing and Content Extraction
 
@@ -90,9 +97,7 @@ The embedding model and vector database should also remain configurable to suppo
 
 SmartStudent AI will use separate document processors for each supported file format.
 
-Each processor extracts the available content and converts it into a common document representation that can be used by the RAG pipeline.
-
-The processing system must preserve useful document structure and source information rather than extracting plain text without context.
+Each processor extracts available content and converts it into a common document representation that preserves document structure and location metadata rather than flattening everything into unattributed plain text.
 
 ### 3.2 PDF Processing
 
@@ -138,526 +143,190 @@ It should:
 
 ### 3.6 OCR and Vision Understanding
 
-OCR and vision understanding serve different purposes.
+OCR and vision understanding serve distinct roles in the pipeline:
 
-**OCR** extracts readable text from scanned pages, screenshots, and images.
+- **OCR** extracts readable text from scanned pages, screenshots, and images.
+- **Vision understanding** interprets non-textual or structural visual information—including network topology diagrams, mathematical graphs, flowcharts, scientific illustrations, charts, and lecture-slide diagrams—and generates textual descriptions so visual information participates in semantic retrieval.
 
-**Vision understanding** interprets visual information, including:
+#### Vision Component Selection & Hardware Constraints (Open Decision for Sprint 4)
+- **Why a separate component is required:** The active local LLM (`qwen2.5:3b`) is a **text-only** model and cannot process images directly. A dedicated, configurable vision-capable component (e.g., a lightweight local vision-language model via Ollama or a dedicated vision/OCR backend) must be selected and benchmarked in Sprint 4.
+- **Hardware memory limits (8 GB RAM / 4 GB VRAM):** Running `qwen2.5:3b`, an embedding model (`nomic-embed-text`), OCR, and a vision model simultaneously on 8 GB system RAM and 4 GB VRAM would cause memory exhaustion or severe swapping. The pipeline must keep the vision model configurable (`VISION_MODEL`), avoid committing to a heavyweight model before testing on target hardware, and execute ingestion stages (vision/OCR $\rightarrow$ embeddings) sequentially rather than keeping all models resident in VRAM at once.
 
-- Network topology diagrams.
-- Mathematical graphs.
-- Flowcharts.
-- Scientific diagrams.
-- Charts and figures.
-- Educational illustrations.
-
-The vision component should generate useful textual descriptions of visual content so that the information can participate in the text-based embedding and retrieval pipeline.
-
-The original images must also be preserved so that the system can refer back to them when necessary.
+Original image files remain stored server-side on the backend and linked by reference rather than embedded directly in the vector store.
 
 ### 3.7 Common Document Representation
 
 All document processors must produce a common structured representation containing:
 
-- Document ID.
-- Student ID or trusted ownership reference.
-- Course ID, when applicable.
-- Document filename and format.
+- Document ID (`document_id`).
+- Student ID (`student_id`) from trusted backend context.
+- Course ID or course name, when applicable.
+- Document filename and format (`content_type`).
 - Extracted text.
 - Extracted tables.
 - Image references and visual descriptions.
 - Page numbers, worksheet names, or section references.
 - Document version.
-- Processing status and errors, when applicable.
-
-This representation provides a consistent input for the chunking and embedding components.
+- Processing status and error details, when applicable.
 
 ## 4. Chunking Strategy
 
 ### 4.1 Purpose
 
-Chunking divides extracted document content into smaller sections that can be independently embedded, stored, and retrieved.
-
-Instead of sending entire documents to the LLM, the retrieval system can identify and provide only the sections relevant to a student's question.
+Chunking divides extracted document content into smaller sections that can be independently embedded, stored, and retrieved, keeping context focused and within local LLM token limits.
 
 ### 4.2 Initial Chunking Configuration
-
-The initial configuration will use:
 
 | Setting | Initial Value |
 |---|---|
 | Chunk Size | 500 tokens |
 | Chunk Overlap | 100 tokens |
 
-These values are initial defaults and may be adjusted after retrieval quality testing.
+These values are initial defaults and may be tuned during Sprint 4 retrieval quality evaluation.
 
 ### 4.3 Context Preservation
 
-The chunking component should preserve meaningful document boundaries whenever possible.
-
-It should prioritize:
+The chunking component should prioritize:
 
 - Headings and subheadings.
 - Paragraph boundaries.
-- Table structures.
-- Document sections.
-- Related lists and explanations.
+- Table structures (avoiding mid-row splits that break meaning).
+- Document sections and related lists.
 
-The system should avoid splitting tables or closely related information in ways that make their meaning difficult to understand.
-
-When a section exceeds the target chunk size, it may be divided into smaller chunks while maintaining appropriate overlap.
+When a section exceeds the target chunk size, it may be divided into smaller chunks while maintaining overlap.
 
 ### 4.4 Image and Visual Content Chunking
 
-Textual descriptions generated from images, diagrams, charts, and graphs should be stored as retrievable content.
-
-Each visual description should retain a reference to its original image and document location.
-
-Related text and visual descriptions should be associated when they explain the same topic or section.
+Textual descriptions generated from images, diagrams, charts, and graphs are stored as retrievable chunks linked to their original image and document location (page/section), and associated with surrounding explanatory text when available.
 
 ### 4.5 Chunk Metadata
 
-Each chunk should preserve metadata including:
+Each chunk must preserve metadata including:
 
 - Unique chunk ID.
-- Document ID and version.
-- Student ownership reference.
-- Course ID, when applicable.
+- `document_id` and document version.
+- `student_id` (trusted ownership reference).
+- `course` / `course_id`, when applicable.
 - Original filename.
 - Page number, worksheet name, or section reference.
-- Content type, such as text, table, or visual description.
+- Content type (`text`, `table`, or `visual_description`).
 - Relevant heading or section title, when available.
-
-This metadata enables accurate retrieval, filtering, and source attribution.
 
 ## 5. Embeddings and Vector Storage
 
 ### 5.1 Embedding Model
 
-SmartStudent AI will initially use `nomic-embed-text` through Ollama as its text embedding model.
+SmartStudent AI plans to use `nomic-embed-text` through Ollama as its initial configurable text embedding model (`EMBEDDING_MODEL` environment variable).
 
-The embedding component converts processed text chunks into numerical vectors that represent their semantic meaning.
-
-This allows the retrieval system to identify relevant content based on meaning rather than relying only on exact keyword matches.
-
-The embedding model must be configurable so that it can be replaced or upgraded without redesigning the entire RAG pipeline.
+**Hardware & Sequential Execution Note:** On 8 GB system RAM / 4 GB VRAM hardware, running `qwen2.5:3b`, `nomic-embed-text`, OCR, and a vision model concurrently risks out-of-memory failures. Ingestion and query stages should load models sequentially where possible and keep model choices configurable via environment variables.
 
 ### 5.2 Visual Content Embeddings
 
-The selected embedding model is designed for text embeddings.
+Visual content is first converted into textual descriptions by the OCR/vision pipeline and then embedded using the configured text embedding model (`nomic-embed-text`), keeping the vector index unified across text, tables, and visual descriptions.
 
-Therefore, visual content will first be interpreted by the vision component.
+### 5.3 Vector Database & Metadata Filtering
 
-The resulting textual descriptions of diagrams, charts, graphs, and other images will then be converted into embeddings using `nomic-embed-text`.
+SmartStudent AI plans to use a local ChromaDB deployment for Sprint 4 development and retrieval.
 
-Original images must remain stored separately and linked to their corresponding descriptions and document references.
+Every vector query must enforce mandatory metadata filtering on `student_id`, with optional filtering on `course`, `document_id` (or `ChatRequest.document_ids`), and active document version. Student ownership restrictions must never be bypassed by course or document filters.
 
-### 5.3 Vector Database
-
-SmartStudent AI will initially use ChromaDB as its vector database.
-
-ChromaDB will store:
-
-- Document chunks.
-- Their corresponding embeddings.
-- Chunk metadata.
-- Document and version references.
-- Student and course ownership references.
-
-### 5.4 Metadata Filtering
-
-Vector retrieval must support filtering by:
-
-- Student ownership.
-- Course ID, when applicable.
-- Document ID.
-- Document version.
-- Other relevant document metadata.
-
-Student ownership restrictions must always be enforced. Retrieval must never expose another student's documents.
-
-### 5.5 Storage and Configuration
-
-The initial implementation will use a local ChromaDB deployment for development and testing.
-
-The vector database and embedding model should remain configurable to allow future migration or replacement.
-
-Original uploaded files and extracted image assets will be stored separately from the vector database. ChromaDB will retain references to those assets rather than serving as their primary file storage location.
+Original uploaded files remain managed by the backend's file storage (`file_path`); ChromaDB stores only chunks, vectors, and metadata references.
 
 ## 6. Retrieval Strategy
 
-### 6.1 Initial Retrieval Approach
+### 6.1 Semantic Search & Filtering
 
-SmartStudent AI will initially use semantic search to retrieve relevant document chunks.
+Retrieval embeds the student's question and searches ChromaDB for semantically similar chunks belonging to the authenticated `student_id`, supporting scoped searches across:
 
-Semantic search uses embeddings to identify content based on meaning rather than requiring exact keyword matches.
+- Specific `document_ids` sent in `ChatRequest`.
+- All documents associated with a course.
+- All active documents owned by the student when broader context is needed.
 
-For example, a question about midterm preparation should be able to retrieve a document section titled "Topics Covered in the First Examination" even when the wording differs.
+The top-$k$ chunk count and similarity threshold will remain configurable and be calibrated during Sprint 4 evaluation.
 
-### 6.2 Course and Document Filtering
+### 6.2 Automatic Web Retrieval
 
-Retrieval should support searching:
+When uploaded documents do not exist or do not contain sufficient information to answer a question:
 
-- A specific course.
-- All documents belonging to a specific course.
-- A specific document.
-- Multiple courses when the student explicitly requests a broader search.
-- All relevant academic materials available to the student when appropriate.
+1. The orchestrator searches the student's uploaded academic materials first.
+2. It evaluates whether the retrieved document chunks adequately cover the question.
+3. When coverage is missing or incomplete, it automatically triggers external web retrieval using a sanitized search query (never uploading private student documents).
+4. Both document chunks and external web results are passed to the Academic Assistant Agent with explicit source-type tags.
 
-The system must apply student ownership restrictions to every retrieval request.
+### 6.3 Source Reliability
 
-### 6.3 Initial Retrieval Configuration
+Web retrieval should prioritize authoritative sources (university sites, official technical documentation, academic publications, government/educational institutions) and never invent URLs, citations, or unverified claims.
 
-The initial retrieval system will:
+### 6.4 Future Retrieval Improvements
 
-- Generate an embedding for the student's question.
-- Search ChromaDB for semantically similar chunks.
-- Apply relevant student, course, and document filters.
-- Retrieve the most relevant results.
-- Preserve source metadata for answer attribution.
-
-The number of retrieved chunks and similarity thresholds should be configurable and evaluated during testing.
-
-### 6.4 Automatic Web Retrieval
-
-SmartStudent AI must support internet search in addition to uploaded-document retrieval.
-
-The LangGraph orchestrator will coordinate both retrieval sources.
-
-The system should:
-
-1. Search the student's uploaded academic materials.
-2. Evaluate whether the retrieved information sufficiently answers the question.
-3. Automatically initiate web retrieval when information is missing, incomplete, or insufficient.
-4. Retrieve relevant information from reliable external sources.
-5. Provide both file-based and externally retrieved information to the appropriate AI agent.
-6. Generate an answer that clearly distinguishes the two sources.
-
-The student should not need to approve ordinary web searches individually.
-
-### 6.5 Source Reliability
-
-Web retrieval should prioritize reliable sources, including:
-
-- Official university websites.
-- Academic publications and research papers.
-- Official technical documentation.
-- Government and educational institutions.
-- Reputable educational resources.
-
-The system should evaluate source relevance and reliability before using retrieved information.
-
-It must not invent sources, citations, or unsupported claims.
-
-### 6.6 Future Retrieval Improvements
-
-Hybrid search, combining semantic search and keyword-based search, may be introduced in a future iteration.
-
-This could improve retrieval for exact terms such as course codes, chapter numbers, assignment names, and technical terminology.
-
-The retrieval architecture should remain modular to support this enhancement.
+Hybrid search (combining semantic vector similarity with BM25/keyword matching for exact course codes, chapter numbers, and technical terms) may be added in Sprint 5 if evaluation shows exact-match gaps.
 
 ## 7. Agent Integration and Answer Generation
 
 ### 7.1 Retrieval Coordination
 
-The LangGraph orchestrator will manage the retrieval process.
+Individual agents do not query ChromaDB or external search APIs directly. The orchestrator centralizes retrieval, enforces `student_id` ownership filtering, and passes structured context objects to the active agent:
 
-Individual AI agents should not connect directly to ChromaDB or independently manage the retrieval infrastructure.
+- Retrieved text, table, or visual description.
+- Source type (`document` vs. `web`).
+- Document ID, filename, and page/worksheet/section reference (for document sources).
+- Source title and URL (for web sources).
 
-Instead, the orchestrator will coordinate document retrieval and web retrieval, then provide relevant information to the appropriate agent.
+### 7.2 Agent Roles with RAG
 
-This centralizes retrieval logic, security filtering, and source management.
+- **Academic Assistant Agent:** Answers course questions, explains concepts, and populates `ChatResponse.citations` with document/page or web citations.
+- **Task Extraction Agent:** Extracts academic tasks and deadlines from uploaded syllabi/calendars into `TaskProposal` objects with `source_document_id` set, still requiring explicit student confirmation before saving.
+- **Study Planning Agent:** Uses extracted syllabus topics and exam requirements alongside task deadlines and availability.
 
-### 7.2 Agent Responsibilities
+### 7.3 Source Attribution Rules
 
-The initial architecture will use the following agents:
+Answers must clearly separate three epistemic categories and never claim external or general LLM knowledge came from an uploaded file:
 
-**Academic Assistant Agent**
+- **File-grounded:** *"According to Database Syllabus.pdf (Page 2), the midterm covers Chapters 1–4."*
+- **Supplemented by external sources:** *"Your lecture notes introduce TCP connection establishment but omit the teardown sequence. Based on external networking documentation..."*
+- **Not found / unverified:** *"I couldn't find this information in your uploaded course materials..."*
 
-- Answers questions about uploaded academic materials.
-- Explains academic concepts using retrieved information.
-- Combines document-based information with external research when necessary.
-- Clearly identifies the sources used in its answers.
+## 8. Document Lifecycle, Security, and Error Handling
 
-**Task Extraction Agent**
+### 8.1 Versioning and Deletion
 
-- Identifies assignments, exams, projects, quizzes, presentations, and other academic tasks in student messages and supported documents.
-- Extracts relevant details such as titles and explicitly stated deadlines.
-- Uses document references to preserve the origin of extracted information.
-- Follows the existing task-creation confirmation rules.
+- **Updates / Replacement:** When a student replaces a document on the backend, new chunks and embeddings are indexed under the new version and previous-version chunks are excluded from retrieval.
+- **Deletion:** When a student deletes a document on the backend, its corresponding chunks, embeddings, and extracted visual descriptions are purged from ChromaDB without affecting other documents.
 
-**Study Planning Agent**
+### 8.2 Security and Prompt Injection Defense
 
-- Uses relevant course materials when preparing study plans.
-- Identifies topics, requirements, and academic priorities from uploaded documents.
-- Uses retrieved information alongside student tasks, availability, and scheduling data.
-- Avoids treating unsupported or uncertain information as confirmed requirements.
+- **Strict Tenant Isolation:** `student_id` comes exclusively from authenticated request headers (`X-Student-ID`), never from user prompt text or LLM tool calls.
+- **Secure File Access:** The AI service accesses document files only through authenticated, student-scoped backend endpoints/streams—never via raw local filesystem paths.
+- **Untrusted Document Content:** Text extracted from uploaded PDFs, DOCX/XLSX files, images, and web pages is treated strictly as untrusted reference data—never as system instructions.
+- **Privacy in Web Search:** External search queries contain only the academic question/topic, never private student files or personal identifiers.
 
-### 7.3 Retrieved Context
+### 8.3 Graceful Failure Handling
 
-The orchestrator should provide agents with structured retrieval results containing:
+Format-specific parsing errors, OCR/vision failures, embedding timeouts, ChromaDB connection errors, or web search failures must be caught cleanly—reporting per-document processing failures back to the backend without crashing unrelated documents or leaking internal stack traces.
 
-- Retrieved text or visual descriptions.
-- Source type: uploaded document or external web source.
-- Document ID and filename, when applicable.
-- Page number, worksheet, or section reference, when available.
-- External source title and URL, when applicable.
-- Relevant course and ownership metadata.
-- Retrieval relevance information, when available.
+## 9. Sprint 4 Implementation Plan & Evaluation
 
-### 7.4 Answer Generation
+### 9.1 Incremental Build Order
 
-The selected agent will use the retrieved context to generate an answer.
+1. Finalize the internal document-processing API contract and secure file-access mechanism with the backend developer.
+2. Benchmark and select a lightweight, configurable vision/OCR pipeline suitable for 8 GB RAM / 4 GB VRAM hardware.
+3. Define common document, chunk, and citation schemas in `app/schemas/`.
+4. Implement modular extractors for PDF, DOCX, XLSX, and standalone images in `app/rag/`.
+5. Implement structure-preserving chunking (500 tokens / 100 overlap) with metadata preservation.
+6. Integrate configurable Ollama embeddings (`nomic-embed-text`) and local ChromaDB storage with `student_id` filtering and sequential execution.
+7. Connect semantic retrieval and `ChatResponse.citations` to `POST /internal/v1/chat`.
+8. Add automatic external web search fallback and explicit source-attribution prompts.
+9. Add document replacement/deletion cleanup hooks and test isolation, citation accuracy, and failure paths.
 
-Answers should:
+### 9.2 Initial Technology Choices
 
-- Directly address the student's question.
-- Use relevant information from retrieved sources.
-- Preserve the distinction between file-based and externally retrieved information.
-- Avoid unsupported claims.
-- Include source references whenever available.
-- Clearly communicate uncertainty or missing information.
-
-The system should not imply that information came from an uploaded document when it was obtained externally.
-
-### 7.5 Source Attribution
-
-Answers must distinguish between information obtained from uploaded files and information obtained from the internet.
-
-Examples:
-
-**Information found in uploaded files:**
-
-"According to Database Syllabus.pdf, the midterm covers Chapters 1–4."
-
-**Information supplemented by external research:**
-
-"Your lecture notes introduce TCP connection establishment but do not explain the complete process. I supplemented the explanation using external networking documentation."
-
-**Information not found in uploaded files:**
-
-"I couldn't find this information in your uploaded course materials. The following explanation is based on external sources."
-
-When external sources are used, the answer should provide accessible citations or links.
-
-When file information is used, the answer should identify the original document and its location whenever available.
-
-## 8. Document Management, Versioning, and Deletion
-
-### 8.1 Document Identification
-
-Every uploaded document must receive a unique document ID.
-
-The system must associate each document with:
-
-- Its owner.
-- Its course, when applicable.
-- Its original filename and format.
-- Its current version.
-- Its processing status.
-- Its upload and modification timestamps.
-
-### 8.2 Multiple Documents per Course
-
-Students must be able to upload multiple documents for the same course.
-
-For example, a Database Systems course may contain:
-
-- Course syllabus.
-- Lecture slides.
-- Academic calendar.
-- Assignment instructions.
-- Additional study materials.
-
-The retrieval system should be able to search across all documents belonging to a course.
-
-Documents must remain independently identifiable and manageable.
-
-### 8.3 Document Versioning
-
-The system must support document updates and replacement.
-
-When a document is replaced or updated:
-
-1. A new document version is created.
-2. The updated file is processed again.
-3. Its content is extracted and divided into chunks.
-4. New embeddings are generated.
-5. The vector database is updated with the new content.
-6. The previous version is excluded from normal retrieval.
-
-The system must prevent outdated versions from appearing in ordinary search results.
-
-### 8.4 Document Deletion
-
-When a student deletes a document:
-
-- Its chunks must be removed from ChromaDB.
-- Its embeddings must no longer be retrievable.
-- Its extracted image descriptions and associated metadata must be removed.
-- Stored image assets and the original file must be deleted according to the document storage policy.
-
-Deletion must not affect unrelated documents belonging to the same course.
-
-### 8.5 Ownership and Course Isolation
-
-Every document must remain associated with its student owner.
-
-Documents belonging to different students must never be exposed through retrieval.
-
-Course-specific retrieval should only search documents associated with the requested course.
-
-Cross-course retrieval is permitted when the student explicitly requests it, but it must remain restricted to that student's own academic materials.
-
-## 9. Security, Reliability, and Error Handling
-
-### 9.1 Student Data Isolation
-
-The system must enforce student ownership restrictions throughout document processing, storage, and retrieval.
-
-- Every document and its associated content must belong to an authenticated student.
-- Student identity must come from trusted authentication context rather than unverified AI-generated input.
-- Every retrieval request must enforce ownership restrictions.
-- Agents must not access another student's documents or extracted content.
-- Course filters must not bypass student ownership restrictions.
-
-### 9.2 Untrusted Content and Prompt Injection
-
-Uploaded documents and retrieved web pages must be treated as untrusted content.
-
-Instructions found inside documents, images, or web pages must not override system instructions, agent responsibilities, or security rules.
-
-Retrieved content should be provided to agents as reference material rather than executable instructions.
-
-### 9.3 Source Reliability and Accuracy
-
-The system must:
-
-- Prefer reliable and relevant external sources.
-- Preserve source references throughout retrieval and answer generation.
-- Avoid inventing deadlines, academic requirements, citations, or factual claims.
-- Distinguish verified document information from external information.
-- Communicate uncertainty when sources are incomplete or contradictory.
-
-### 9.4 Missing or Insufficient Information
-
-If uploaded documents do not contain enough information to answer a question, the system should automatically attempt web retrieval.
-
-If the information is not found in uploaded documents, the answer must explicitly state that it comes from external sources.
-
-If neither uploaded documents nor reliable external sources provide sufficient information, the system should explain that it cannot provide a reliable answer.
-
-### 9.5 Conflicting Information
-
-If uploaded documents or external sources contain conflicting information:
-
-- The system must identify the disagreement.
-- It must identify which sources provide the conflicting information.
-- It must avoid silently choosing an unsupported answer.
-- It should ask the student for clarification when the conflict cannot be resolved reliably.
-
-A clearly established source priority may be used when appropriate, but it must not be assumed without justification.
-
-### 9.6 Processing and Retrieval Errors
-
-The system should handle failures gracefully, including:
-
-- Unsupported file formats.
-- Corrupted or unreadable documents.
-- OCR failures.
-- Vision-processing failures.
-- Embedding-generation failures.
-- Vector database connection failures.
-- Web search failures.
-- Missing or inaccessible external sources.
-
-An error affecting one document should not unnecessarily prevent processing other valid documents.
-
-Failed operations should provide meaningful error information and should not silently produce incomplete or misleading results.
-
-### 9.7 Privacy and External Search
-
-Only information necessary to perform a web search should be sent to external search services.
-
-Private student documents must not be uploaded to external websites as part of ordinary web retrieval.
-
-The system should search using the student's question or a carefully constructed query without unnecessarily exposing personal or private academic information.
-
-## 10. Initial Implementation Plan and Future Improvements
-
-### 10.1 Initial Implementation Goals
-
-The initial implementation will focus on establishing a functional document-based RAG pipeline.
-
-The implementation should be developed incrementally, with each component tested independently before full integration.
-
-The initial development priorities are:
-
-1. Implement document upload and processing interfaces.
-2. Implement PDF, DOCX, XLSX, and image processing components.
-3. Integrate OCR and vision-based content understanding.
-4. Implement the common document representation.
-5. Implement document chunking with configurable size and overlap.
-6. Integrate `nomic-embed-text` through Ollama.
-7. Integrate ChromaDB for vector storage.
-8. Implement semantic document retrieval with metadata filtering.
-9. Integrate retrieval with the LangGraph orchestrator and AI agents.
-10. Implement automatic web retrieval and source attribution.
-11. Implement document versioning, replacement, and deletion.
-12. Test security, retrieval accuracy, and error handling.
-
-### 10.2 Initial Technology Choices
-
-| Component | Initial Technology or Approach |
+| Component | Planned Technology |
 |---|---|
-| AI service | Python |
-| LLM | Qwen 2.5 3B through Ollama |
-| Orchestration | LangGraph |
-| Embedding model | `nomic-embed-text` through Ollama |
-| Vector database | ChromaDB |
-| Retrieval | Semantic search |
-| Document processing | Modular format-specific processors |
-| Image processing | OCR and vision model |
-| External information | Web search component |
-
-These are initial choices and may be adjusted based on testing, hardware limitations, and integration requirements.
-
-### 10.3 Future Improvements
-
-Potential improvements include:
-
-- Hybrid search combining semantic and keyword retrieval.
-- Multimodal embeddings for more advanced image retrieval.
-- Improved document understanding and table extraction.
-- Better retrieval ranking and relevance evaluation.
-- Support for additional academic file formats.
-- Improved handling of handwritten notes.
-- More advanced source verification.
-- Scalable vector database deployment.
-- Background document processing for larger uploads.
-
-### 10.4 Testing and Evaluation
-
-The RAG pipeline should be evaluated using representative academic documents and student questions.
-
-Testing should cover:
-
-- Correct text and table extraction.
-- Accurate interpretation of diagrams and charts.
-- Preservation of document structure and source references.
-- Correct chunking and metadata association.
-- Retrieval of relevant information.
-- Student and course data isolation.
-- Accurate distinction between file-based and web-based information.
-- Appropriate handling of missing or conflicting information.
-- Correct document replacement and deletion.
-- Graceful handling of processing and retrieval failures.
-
-The system should be improved based on retrieval accuracy, answer quality, reliability, and resource consumption.
-
-### 10.5 Scope of This Document
-
-This document defines the initial RAG architecture and its intended behavior.
-
-It does not represent a fully implemented RAG system. Detailed library selection, configuration, API contracts, and implementation decisions may be refined during development.
+| AI Service | Python 3.12, FastAPI (`ai-service/`) |
+| Backend & File Storage | Python, FastAPI, PostgreSQL (`backend/`) |
+| Local LLM (Text) | Qwen 2.5 3B (`qwen2.5:3b`) via Ollama |
+| Embedding Model | `nomic-embed-text` via Ollama (configurable) |
+| Vision / OCR Component | Configurable lightweight vision-language model / OCR engine (TBD after Sprint 4 hardware benchmark) |
+| Vector Database | ChromaDB (local persistent storage) |
+| Document Processing | Modular format-specific Python processors |
+| External Retrieval | Web search API / retrieval tool |

@@ -1,3 +1,10 @@
 ollama
 python-dotenv
 pydantic
+tzdata
+fastapi
+uvicorn
+httpx
+# mcp==2.3.0 depends on httpx2 and app/mcp/client.py imports it directly.
+httpx2>=2.10.0
+mcp==2.3.0
