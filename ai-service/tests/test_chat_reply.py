@@ -106,6 +106,13 @@ def test_empty_answer_gets_a_fallback(monkeypatch):
         ("## Steps\n* one\n* two", "Steps\n- one\n- two"),
         ("```python\nprint(1)\n```", "print(1)"),
         ("Use __init__ here.", "Use __init__ here."),
+        ("Use **round-robin**, then **FCFS**.", "Use round-robin, then FCFS."),
+        ("**Step 1:** do it", "Step 1: do it"),
+        # Code and maths keep their "**".
+        ("2**3 and 4**2", "2**3 and 4**2"),
+        ("def f(*args, **kwargs):\n    return g(**kwargs)",
+         "def f(*args, **kwargs):\n    return g(**kwargs)"),
+        ("x = a ** b", "x = a ** b"),
         ("a\n\n\n\nb", "a\n\nb"),
     ],
 )
