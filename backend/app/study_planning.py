@@ -201,7 +201,9 @@ def _run(
 
     with open_session() as session:
         job = session.get(Job, job_id)
-        if job is None:  # the student was deleted meanwhile
+        # Gone (the student was deleted meanwhile), or already reported as failed
+        # by `GET jobs/{id}` because it ran too long: the app was told it failed.
+        if job is None or job.status is not JobStatus.RUNNING:
             return
         plan = StudyPlan(
             student_id=request.student_id,
