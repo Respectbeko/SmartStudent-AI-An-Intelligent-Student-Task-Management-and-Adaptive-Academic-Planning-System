@@ -13,7 +13,7 @@ During Sprint 2 integration, the AI-service and backend teams finalized a **read
 
 | Tool | Arguments | Purpose | Sprint 2 Status |
 |---|---|---|---|
-| `list_tasks` | `status?`, `course?`, `limit?` (default `100`) | Retrieve the authenticated student's tasks (soonest deadline first) plus `total` | Implemented in `app/mcp/client.py`; unit-tested; empty-list flow manually verified |
+| `list_tasks` | `status?`, `course?`, `limit?` (default `100`) | Retrieve the authenticated student's tasks (soonest deadline first) plus `total` | Implemented in `app/mcp/client.py`; unit-tested; verified end-to-end with the live backend |
 | `get_task` | `task_id` | Retrieve a single task belonging to the authenticated student | Implemented in `app/mcp/client.py` (`get_student_task`); unit-tested |
 
 ### Architectural Separation: Read-Only MCP vs. Proposals
@@ -103,5 +103,4 @@ Exact MCP tool or internal REST contracts for Sprint 3 study planning will be fi
 ## 6. Current Verification Status (Sprint 2)
 
 - **Unit & Failure-Path Tested (`pytest`):** Covered by `tests/test_mcp_client.py`, `tests/test_task_list_retrieval.py`, `tests/test_chat_orchestrator.py`, and `tests/test_internal_auth.py` (including real `httpx2.AsyncClient` construction, timeout handling, malformed payload rejection, and timezone header forwarding).
-- **Manually Verified:** End-to-end empty task list retrieval (`{"tasks": [], "total": 0}`) verified between `backend` (`:8000`) and `ai-service` (`:8001`).
-- **Pending Live Verification:** End-to-end retrieval of a non-empty persisted task from the live backend MCP server remains to be verified during joint integration testing.
+- **Verified End-to-End:** Empty and non-empty task lists retrieved through the live backend (`POST /api/v1/chat/messages` on `:8000` → `/internal/v1/chat` on `:8001` → MCP `list_tasks`), including timed deadlines shown in the student's time zone and done tasks left out of "unfinished tasks".
