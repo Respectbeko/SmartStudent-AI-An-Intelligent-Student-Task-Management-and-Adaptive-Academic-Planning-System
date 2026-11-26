@@ -23,7 +23,7 @@ The initial proof of concept consisted of three main components:
 
 Model connection settings are configurable through environment variables (loaded via `.env`), with `qwen2.5:3b` set as the default fallback in `app/config.py`:
 
-- `OLLAMA_BASE_URL`: Configures the local Ollama server address (defaults to `http://localhost:11434`).
+- `OLLAMA_BASE_URL`: Configures the local Ollama server address (defaults to `http://127.0.0.1:11434`).
 - `OLLAMA_MODEL`: Configures the active local model (defaults to `qwen2.5:3b`).
 
 This allows the model and endpoint to be changed without modifying application code.

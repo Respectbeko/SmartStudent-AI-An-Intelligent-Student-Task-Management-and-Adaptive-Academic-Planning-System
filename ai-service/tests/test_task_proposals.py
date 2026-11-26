@@ -172,11 +172,15 @@ def test_extract_task_proposals_invalid_response(monkeypatch):
         current_time_utc="2026-11-25T09:00:00Z",
     )
 
-    assert result.proposals == []
-    assert len(result.warnings) == 1
-    assert "could not be validated" in result.warnings[0].lower()
+    # An unknown category is not a reason to lose the task: it becomes null
+    # and the backend uses its default ("other").
+    assert len(result.proposals) == 1
+    assert result.proposals[0].title == "Database Project"
+    assert result.proposals[0].category is None
+    assert result.proposals[0].priority == "high"
+    assert result.warnings == []
 
-    print("\n--- TEST 4: INVALID AI RESPONSE ---")
+    print("\n--- TEST 4: UNKNOWN CATEGORY ---")
     print("Proposals:", result.proposals)
     print("Warnings:", result.warnings)
 
@@ -193,3 +197,103 @@ def test_build_time_context_istanbul_timezone():
 
     print("\n--- TEST 5: TIMEZONE CONVERSION ---")
     print(result)
+
+
+def _fake_ollama(monkeypatch, response):
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            pass
+
+        def chat(self, **kwargs):
+            return SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps(response))
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+
+def _extract():
+    return task_extraction.extract_task_proposals(
+        student_text="I have some tasks.",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+
+def test_one_unreadable_proposal_keeps_the_others(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        {
+            "proposals": [
+                {"title": "Physics Exam", "due_date": "2026-12-04"},
+                {"title": "Lab Report", "due_at": "2026-12-05T10:00:00"},
+                {"title": "   "},
+                "not an object",
+            ],
+            "warnings": [],
+        },
+    )
+
+    result = _extract()
+
+    assert [p.title for p in result.proposals] == ["Physics Exam"]
+    assert result.warnings == [
+        "3 suggested tasks couldn't be read and were left out."
+    ]
+
+
+def test_enum_spellings_are_normalised(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        {
+            "proposals": [
+                {"title": "OS Exam", "category": "exam", "priority": "High"},
+                {"title": "Essay", "category": "ASSIGNMENT", "priority": "urgent"},
+            ],
+            "warnings": [],
+        },
+    )
+
+    result = _extract()
+
+    assert [(p.category, p.priority) for p in result.proposals] == [
+        ("Exam", "high"),
+        ("Assignment", None),
+    ]
+    assert result.warnings == []
+
+
+def test_date_wins_when_both_deadline_fields_are_sent(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        {
+            "proposals": [
+                {
+                    "title": "DB Report",
+                    "due_date": "2026-12-05",
+                    "due_at": "2026-12-05T23:59:00+03:00",
+                    "due_date_only": False,
+                },
+                {"title": "Quiz", "due_date": "", "due_at": ""},
+            ],
+            "warnings": [],
+        },
+    )
+
+    report, quiz = _extract().proposals
+
+    assert (report.due_date, report.due_at, report.due_date_only) == (
+        "2026-12-05", None, True,
+    )
+    assert (quiz.due_date, quiz.due_at, quiz.due_date_only) == (
+        None, None, False,
+    )
+
+
+def test_answer_that_is_not_an_object_gives_one_warning(monkeypatch):
+    _fake_ollama(monkeypatch, ["not", "an", "object"])
+
+    result = _extract()
+
+    assert result.proposals == []
+    assert result.warnings == [task_extraction.UNREADABLE_RESPONSE_WARNING]

@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.chat_history import prepare_history
 from app.errors import MCPUnavailableError
@@ -400,28 +401,91 @@ async def retrieve_tasks_if_needed(
     if not intents.retrieve_tasks:
         return {}
 
-    return await list_student_tasks(
+    tasks_data = await list_student_tasks(
         student_id=student_id,
         timezone=timezone,
     )
 
+    if asks_for_open_tasks(message):
+        tasks_data = _without_done_tasks(validate_task_list(tasks_data))
 
-def format_task_list(tasks_data: dict) -> str:
+    return tasks_data
+
+
+# "Unfinished tasks", "what is due": the student wants work still to do.
+OPEN_TASK_PHRASES = (
+    "unfinished",
+    "pending",
+    "open tasks",
+    "not done",
+    "still to do",
+    "what is due",
+    "what's due",
+    "upcoming deadlines",
+)
+
+
+def asks_for_open_tasks(message: str) -> bool:
+    text = _normalise(message)
+    return any(phrase in text for phrase in OPEN_TASK_PHRASES)
+
+
+def _without_done_tasks(tasks_data: dict) -> dict:
+    """Leave out done tasks. Their number is only known exactly when the
+    backend sent every task; otherwise `total` stays the backend's count of
+    all tasks and `checked` says how many were looked at."""
+
+    tasks = tasks_data["tasks"]
+    open_tasks = [task for task in tasks if task.get("status") != "done"]
+    complete = len(tasks) >= tasks_data["total"]
+
+    return {
+        "tasks": open_tasks,
+        "total": len(open_tasks) if complete else tasks_data["total"],
+        "open_only": True,
+        "checked": len(tasks),
+    }
+
+
+def _zone(timezone: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(timezone or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+def format_task_list(tasks_data: dict, timezone: str = "UTC") -> str:
     """Format retrieved tasks into a readable chat response.
 
     The response is validated first, so an unreadable MCP answer raises
-    instead of being shown as "you have no tasks".
+    instead of being shown as "you have no tasks". Times are shown in the
+    student's time zone, like everywhere else in the app.
     """
 
     tasks_data = validate_task_list(tasks_data)
 
     tasks = tasks_data["tasks"]
     total = tasks_data["total"]
+    open_only = tasks_data.get("open_only", False)
+    zone = _zone(timezone)
+    zone_label = " UTC" if zone.key == "UTC" else ""
 
     if not tasks:
+        if open_only:
+            return "You have no unfinished tasks."
         return "You currently have no tasks."
 
-    lines = [f"You have {total} task(s):"]
+    kind = "unfinished task(s)" if open_only else "task(s)"
+
+    if total > len(tasks) and not open_only:
+        lines = [f"You have {total} {kind}. The first {len(tasks)}:"]
+    elif total > tasks_data.get("checked", total):
+        lines = [
+            f"Your {kind} (only your first "
+            f"{tasks_data['checked']} tasks were checked):"
+        ]
+    else:
+        lines = [f"You have {len(tasks)} {kind}:"]
 
     for task in tasks:
         title = task.get("title", "Untitled task")
@@ -442,8 +506,10 @@ def format_task_list(tasks_data: dict) -> str:
             elif task.get("due_at"):
                 due_at = datetime.fromisoformat(
                     task["due_at"].replace("Z", "+00:00")
+                ).astimezone(zone)
+                line += (
+                    f" — Due {due_at.strftime('%b %d, %Y %H:%M')}{zone_label}"
                 )
-                line += f" — Due {due_at.strftime('%b %d, %Y %H:%M UTC')}"
 
             else:
                 line += " — No deadline"

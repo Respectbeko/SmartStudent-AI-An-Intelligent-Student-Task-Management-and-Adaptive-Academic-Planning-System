@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
@@ -10,6 +11,8 @@ from app.agents.chat_orchestrator import (
     format_task_list,
     retrieve_tasks_if_needed,
 )
+from app import config
+from app.agents.chat_reply import generate_chat_reply
 from app.agents.task_extraction import extract_task_proposals
 from app.errors import UpstreamServiceError
 from app.schemas.chat import ChatRequest, ChatResponse
@@ -44,6 +47,13 @@ async def upstream_service_error_handler(
     )
 
 
+NO_TIME_FOR_REPLY = (
+    "I couldn't find a task to suggest in your message. If you meant a new "
+    "task, please add what it is and when it's due; for a question, "
+    "please ask it again."
+)
+
+
 @app.get("/health")
 def health_check():
     return {"status": "healthy"}
@@ -54,14 +64,22 @@ async def chat(
     request: ChatRequest,
     caller: Annotated[InternalCaller, Depends(require_internal_caller)],
 ) -> ChatResponse:
-    """Process chat messages using task retrieval and extraction."""
+    """Answer a chat message.
+
+    A request for the task list is answered from MCP, a described task as a
+    proposal (both as template text, so the backend's data is shown
+    exactly). Anything else, such as a general study question, gets the
+    model's own answer.
+    """
+
+    started = time.monotonic()
 
     # Identity comes from the authenticated header, never from the body.
     caller.verify_student(request.student_id)
 
     # Decide once whether this message asks for existing tasks, describes a
-    # possible new task, or both. Greetings and unrelated questions do
-    # neither, so they do not pay for an Ollama call.
+    # possible new task, or both. Greetings and general questions do
+    # neither; they get a generated answer below.
     intents = detect_chat_intents(
         request.message,
         history=request.history,
@@ -77,8 +95,6 @@ async def chat(
     )
 
     # Extract potential new tasks only when the message may describe one.
-    # The reply is still template-based; history informs extraction, not a
-    # generated conversational answer.
     result = ProposalResponse()
 
     if intents.extract_tasks:
@@ -94,7 +110,9 @@ async def chat(
 
     # Format existing tasks.
     if retrieved_tasks:
-        content_parts.append(format_task_list(retrieved_tasks))
+        content_parts.append(
+            format_task_list(retrieved_tasks, timezone=request.timezone)
+        )
 
     # Describe newly detected task proposals.
     if result.proposals:
@@ -109,10 +127,24 @@ async def chat(
     if content_parts:
         content = "\n\n".join(content_parts)
     else:
-        content = (
-            "I couldn't identify a specific academic task in your "
-            "message. Could you provide more details?"
+        # Nothing to list and no task found: a question or small talk
+        # (also "Explain how to write a lab report", which looked like a
+        # task). Both model calls together must stay within the budget.
+        remaining = config.CHAT_TIME_BUDGET_SECONDS - (
+            time.monotonic() - started
         )
+
+        if remaining >= config.CHAT_REPLY_MIN_SECONDS:
+            content = await run_in_threadpool(
+                generate_chat_reply,
+                message=request.message,
+                history=request.history,
+                timezone_name=request.timezone,
+                current_time_utc=request.current_time_utc,
+                timeout=min(remaining, config.OLLAMA_TIMEOUT_SECONDS),
+            )
+        else:
+            content = NO_TIME_FOR_REPLY
 
     return ChatResponse(
         content=content,
