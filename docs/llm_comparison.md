@@ -26,7 +26,7 @@ The evaluation and subsequent Sprint 2 validation were performed using:
 
 - **Operating System:** Windows (PowerShell)
 - **Programming Language:** Python 3.12.10
-- **Local LLM Runtime:** Ollama (`OLLAMA_BASE_URL=http://localhost:11434`)
+- **Local LLM Runtime:** Ollama (`OLLAMA_BASE_URL=http://127.0.0.1:11434`)
 - **Python Integration:** `ollama` Python client with explicit timeout (`OLLAMA_TIMEOUT_SECONDS=60`)
 - **Schema & Output Validation:** Pydantic (`TaskExtraction` in Sprint 1; `TaskProposal` / `ProposalResponse` in Sprint 2)
 - **Target Hardware:** NVIDIA GTX 1650 (4 GB VRAM) and 8 GB system RAM (with ~16 GB RAM / 6 GB VRAM expected for the final demo machine)
@@ -86,7 +86,7 @@ Note: Initial Sprint 1 tests were not performed under identical harnesses (Qwen 
 **Active Default Selection: Qwen 2.5 3B (`OLLAMA_MODEL=qwen2.5:3b`)**
 
 - **Sprint 1 Provisional Choice:** `qwen2.5:3b` was selected provisionally for superior handling of tasks without deadlines and reliable structured JSON generation with Ollama and Pydantic.
-- **Sprint 2 Confirmation:** `qwen2.5:3b` is now configured as the default model in `app/config.py` and `.env.example`, and has been validated across the Sprint 2 `TaskProposal` / `ProposalResponse` extraction pipeline (including timezone-aware relative deadline resolution, priority defaults, bounded conversation history follow-ups, and 18 live Ollama extraction tests in `tests/test_task_extraction.py`).
+- **Sprint 2 Confirmation:** `qwen2.5:3b` is now configured as the default model in `app/config.py` and `.env.example`, and has been validated across the Sprint 2 `TaskProposal` / `ProposalResponse` extraction pipeline (including timezone-aware relative deadline resolution, priority defaults, bounded conversation history follow-ups, and 15 live Ollama extraction tests in `tests/test_task_extraction.py`, marked `ollama`).
 - **Fallback Option:** `llama3.2:3b` remains installed locally and configurable via the `OLLAMA_MODEL` environment variable if needed.
 
 ## 7. Limitations and Future Improvements

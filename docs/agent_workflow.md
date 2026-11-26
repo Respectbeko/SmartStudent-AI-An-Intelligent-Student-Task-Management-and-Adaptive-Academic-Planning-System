@@ -44,7 +44,7 @@ Agents do not communicate directly with one another or access the backend databa
 **Important rules:**
 - **Proposal-only (no auto-persistence):** Extracted tasks are returned as proposals. A task is saved only after the student explicitly confirms it in the application via the backend's confirmation endpoint.
 - **Never invent deadlines or details:** Use `null` when a deadline, course, or description is not stated.
-- **Allowed categories:** Only `Assignment`, `Exam`, `Project`, `Quiz`, `Presentation`, and `Other` (mapped to the backend's lowercase enums upon confirmation).
+- **Allowed categories:** Only `Assignment`, `Exam`, `Project`, `Quiz`, `Presentation`, and `Other` (the backend lower-cases them when it reads the AI service's answer).
 - **Default priority:** Defaults to `medium` unless the student explicitly indicates higher or lower urgency.
 
 ### 3.2 Study Planning Agent (Planned — Sprint 3)
@@ -94,11 +94,11 @@ In Sprint 2, `app/agents/chat_orchestrator.py` uses deterministic, clause-level 
 - **Task Proposal Extraction (`extract_tasks`):** Triggered only when a non-question clause names an actual deliverable (`TASK_NOUNS`) paired with an action/time/ownership signal (`WORK_VERBS`, `TIME_MARKERS`, `OWNERSHIP_SIGNALS`, `OUTSTANDING_MARKERS`), or an explicit creation cue (*"Can you add my exam to the list?"*), while filtering out past-tense completed work (*"I finished my assignment"*).
 - **Follow-Up Detection:** Statements with follow-up references (*"The second one is due Friday"*) trigger extraction only if a prior **user** turn in the bounded history named an actual deliverable, preventing false positives from passive context (*"I study computer science"*).
 - **Combined Intents:** A single message containing both a new task statement and a retrieval question (e.g., *"I have an exam next week. What other tasks do I have?"*) executes both retrieval and extraction.
-- **General / Unmatched Messages:** Greetings and unrelated questions bypass both Ollama and MCP and return a lightweight template response without paying local LLM inference cost.
+- **General / Unmatched Messages:** Greetings, study questions and other messages without a task skip MCP and get a generated plain-text reply (`app/agents/chat_reply.py`), as do messages where extraction found no task. Task lists and found proposals keep exact template replies built from the backend's data.
 
 ### 4.2 Conversation History Scope (Sprint 2)
 
-Bounded conversation history (`app/chat_history.py`, capped at the latest 10 `user`/`assistant` messages and 2,000 characters per message, with trailing duplicate removal) is passed into `detect_chat_intents()` and `extract_task_proposals()` to resolve follow-up references. General non-task chat replies remain template-based in Sprint 2 rather than generating open-ended LLM chat responses.
+Bounded conversation history (`app/chat_history.py`, capped at the latest 10 `user`/`assistant` messages and 2,000 characters per message, with trailing duplicate removal) is passed into `detect_chat_intents()` and `extract_task_proposals()` to resolve follow-up references, and into `generate_chat_reply()` so follow-up questions are answered in context.
 
 ### 4.3 Planned Multi-Agent Orchestration (Sprints 3–5)
 
@@ -179,4 +179,4 @@ In Sprints 3 and 4, study schedule persistence and document chunk retrieval will
 
 - **Upstream Isolation:** Failures in Ollama (`OllamaUnavailableError`) or the backend MCP server (`MCPUnavailableError`) are caught by FastAPI's `UpstreamServiceError` handler and returned as controlled HTTP `503` responses with safe, student-facing messages.
 - **No Secret or PII Leakage:** Logs record only exception types and HTTP status codes—never API keys, student messages, or raw model outputs.
-- **Hardware-Conscious Design:** Local inference targets `qwen2.5:3b` via Ollama with bounded timeouts (`OLLAMA_TIMEOUT_SECONDS=60`, `MCP_TIMEOUT_SECONDS=10`) and lightweight deterministic intent gating so non-task messages avoid unnecessary LLM calls.
+- **Hardware-Conscious Design:** Local inference targets `qwen2.5:3b` via Ollama with bounded timeouts (`OLLAMA_TIMEOUT_SECONDS=60`, `MCP_TIMEOUT_SECONDS=10`) and lightweight deterministic intent gating so task-list questions avoid LLM calls. All model calls of one chat message share `CHAT_TIME_BUDGET_SECONDS=65`, below the backend's 75 s.

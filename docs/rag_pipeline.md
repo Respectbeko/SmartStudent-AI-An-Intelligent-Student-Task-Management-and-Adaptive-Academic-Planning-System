@@ -1,6 +1,6 @@
 # SmartStudent AI — RAG Pipeline Architecture
 
-> **Current Implementation Status (Sprint 2):** Planned for **Sprint 4**. In Sprint 2, `ai-service/app/rag/` exists as a placeholder directory, and `ChatRequest.document_ids` / `ChatResponse.citations` (`[]`) are reserved in `app/schemas/chat.py` to match the backend API contract. Document ingestion, OCR/vision, embeddings, and retrieval are not yet implemented.
+> **Current Implementation Status (Sprint 2):** Planned for **Sprint 4**. In Sprint 2 there is no `ai-service/app/rag/` code yet; `ChatRequest.document_ids` / `ChatResponse.citations` (`[]`) are reserved in `app/schemas/chat.py` to match the backend API contract. Document ingestion, OCR/vision, embeddings, and retrieval are not yet implemented.
 
 ## 1. Purpose and Scope
 
