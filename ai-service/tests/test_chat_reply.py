@@ -5,7 +5,13 @@ from fastapi.testclient import TestClient
 
 from app import config, main
 from app.agents import chat_reply, task_extraction
-from app.agents.chat_reply import EMPTY_REPLY, generate_chat_reply, to_plain_text
+from app.agents.chat_reply import (
+    CANNOT_CHANGE_REPLY,
+    EMPTY_REPLY,
+    claims_a_change,
+    generate_chat_reply,
+    to_plain_text,
+)
 from app.errors import AI_UNAVAILABLE
 
 
@@ -172,3 +178,48 @@ def test_chat_endpoint_is_503_when_ollama_is_down(monkeypatch):
 
     assert response.status_code == 503
     assert response.json() == {"detail": AI_UNAVAILABLE}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # Written by qwen2.5:3b in the demo dry run (2026-11-26).
+        "Your task is updated:\n\n- Physics Report (report, todo, high "
+        "priority) — Due Dec 08, 2026",
+        "Your updated tasks are:\n- Math Exam (exam, todo, high priority)",
+        "I've moved the deadline to Wednesday.",
+        "I have deleted that task for you.",
+        "Done! The task has been saved.",
+        "Your deadline was changed to Friday.",
+        "The due date is now rescheduled to Monday.",
+    ],
+)
+def test_replies_that_claim_a_change_are_detected(reply):
+    assert claims_a_change(reply)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "In Python, the list is changed in place by append().",
+        "The web was created in 1989 at CERN.",
+        "Once the task is completed, review your notes.",
+        "Tasks are added to your list when you confirm a suggestion.",
+        "Keep your notes updated.\nStart each task early.",
+        "You can edit or delete the task in the Tasks tab.",
+        "Round-robin gives each process a time slice.",
+    ],
+)
+def test_normal_answers_are_not_taken_for_a_change(reply):
+    assert not claims_a_change(reply)
+
+
+def test_reply_that_claims_a_change_is_replaced(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        content="Your task is updated:\n- Physics Report — Due Dec 08, 2026",
+    )
+
+    assert _reply(message="The physics report is due Wednesday") == (
+        CANNOT_CHANGE_REPLY
+    )

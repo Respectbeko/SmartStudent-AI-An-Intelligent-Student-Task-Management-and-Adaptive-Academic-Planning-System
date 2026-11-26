@@ -1,7 +1,11 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from app.agents import task_extraction
+from app.agents.chat_orchestrator import CHANGE_TASKS_REPLY, format_task_list
+from app.agents.task_extraction import extract_task_proposals
 from app.chat_history import (
     MAX_HISTORY_MESSAGE_CHARS,
     MAX_HISTORY_MESSAGES,
@@ -175,3 +179,149 @@ def test_chat_request_without_history_is_compatible():
     )
 
     assert request.history == []
+
+
+# A task list as the chat endpoint shows it (format_task_list), for the
+# conversation from the Sprint 2 demo dry run (2026-11-26).
+MATH_EXAM_LIST = {
+    "tasks": [
+        {
+            "title": "Math Exam",
+            "category": "exam",
+            "status": "todo",
+            "priority": "high",
+            "due_date_only": True,
+            "due_date": "2026-12-04",
+            "due_at": None,
+        }
+    ],
+    "total": 1,
+}
+
+DRY_RUN_HISTORY = [
+    {
+        "role": "user",
+        "content": "I have a math exam next Friday and a physics report due Monday",
+    },
+    {
+        "role": "assistant",
+        "content": (
+            "I identified 2 potential academic task(s): Math Exam, "
+            "Physics Report. Please review the proposals."
+        ),
+    },
+    {"role": "user", "content": "What tasks do I have?"},
+    {
+        "role": "assistant",
+        "content": format_task_list(MATH_EXAM_LIST, timezone=TIMEZONE),
+    },
+]
+
+
+def test_task_list_reply_becomes_a_read_only_note():
+    prepared = prepare_history(DRY_RUN_HISTORY)
+
+    assert prepared[3] == {
+        "role": "assistant",
+        "content": (
+            "(The app showed the student their saved tasks here, read only: "
+            "Math Exam (exam, todo, high priority), due Dec 04, 2026.)"
+        ),
+    }
+    # The other turns are unchanged.
+    assert prepared[:3] == DRY_RUN_HISTORY[:3]
+
+
+def test_only_the_task_list_part_of_a_combined_reply_is_rewritten():
+    content = (
+        format_task_list(MATH_EXAM_LIST, timezone=TIMEZONE)
+        + "\n\n"
+        + CHANGE_TASKS_REPLY
+    )
+
+    [prepared] = prepare_history([{"role": "assistant", "content": content}])
+
+    assert prepared["content"].startswith("(The app showed the student")
+    assert prepared["content"].endswith("\n\n" + CHANGE_TASKS_REPLY)
+    assert "\n- " not in prepared["content"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"total": 1},
+        {"total": 12},
+        {"total": 1, "open_only": True, "checked": 1},
+        {"total": 60, "open_only": True, "checked": 50},
+    ],
+)
+def test_every_task_list_header_is_recognised(extra):
+    content = format_task_list({"tasks": MATH_EXAM_LIST["tasks"], **extra})
+
+    [prepared] = prepare_history([{"role": "assistant", "content": content}])
+
+    assert prepared["content"] == (
+        "(The app showed the student their saved tasks here, read only: "
+        "Math Exam (exam, todo, high priority), due Dec 04, 2026.)"
+    )
+
+
+def test_long_task_list_is_rewritten_too():
+    tasks = [
+        {**MATH_EXAM_LIST["tasks"][0], "title": f"Task {number}"}
+        for number in range(10)
+    ]
+    content = format_task_list({"tasks": tasks, "total": 12})
+
+    [prepared] = prepare_history([{"role": "assistant", "content": content}])
+
+    assert content.startswith("You have 12 ")
+    assert prepared["content"].startswith("(The app showed the student")
+    assert "Task 0 (" in prepared["content"]
+    assert "Task 9 (" in prepared["content"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "You currently have no tasks.",
+        "You have no unfinished tasks.",
+        "Round-robin gives each process a time slice:\n- fair\n- simple",
+        "You have 2 options:\n- review your notes\n- practise problems",
+    ],
+)
+def test_other_assistant_text_is_kept(content):
+    [prepared] = prepare_history([{"role": "assistant", "content": content}])
+
+    assert prepared["content"] == content
+
+
+def test_user_turns_are_never_rewritten():
+    content = "You have 1 task(s):\n- Math Exam (exam, todo, high priority)"
+
+    [prepared] = prepare_history([{"role": "user", "content": content}])
+
+    assert prepared["content"] == content
+
+
+@pytest.mark.ollama
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The physics report is actually due Wednesday",
+        "I have a physics report due Wednesday",
+    ],
+)
+def test_live_model_extracts_a_task_after_a_task_list(message):
+    # Before the read-only note, qwen2.5:3b returned no proposal here, and
+    # the generated reply claimed "Your task is updated" (demo dry run).
+    result = extract_task_proposals(
+        message,
+        timezone_name=TIMEZONE,
+        current_time_utc="2026-11-26T19:10:00Z",
+        history=DRY_RUN_HISTORY,
+    )
+
+    assert [p.title.casefold() for p in result.proposals] == ["physics report"]
+    # Thursday 2026-11-26 in Istanbul: Wednesday is 2026-12-02.
+    assert str(result.proposals[0].due_date) == "2026-12-02"

@@ -64,6 +64,45 @@ _BULLET = re.compile(r"^(\s*)[*•]\s+", re.MULTILINE)
 _EMPHASIS = re.compile(r"(?<![\w*(])\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*(?![\w*])")
 _BLANK_LINES = re.compile(r"\n{3,}")
 
+# A reply must never claim that a task changed: the model has no tools that
+# change data (issue #9). The prompt says so, but qwen2.5:3b still wrote
+# "Your task is updated: ..." after a task list in the history.
+# A sentence claims a change when it has a change phrase and a task word, so
+# study answers ("the list is changed in place", "it was created in 1989")
+# are not caught.
+# Not "completed", "added" or "created": "once the task is completed" is
+# study advice, and "tasks are added when you confirm them" explains the app.
+_CHANGE_VERBS = (
+    r"(?:updated|changed|saved|deleted|removed|moved|rescheduled)"
+)
+_CHANGE_PHRASE = re.compile(
+    r"\b(?:is|are|was|were|has been|have been)\s+(?:now\s+)?"
+    + _CHANGE_VERBS
+    + r"\b|\bI(?:'ve| have)?\s+(?:now\s+|just\s+)?"
+    + _CHANGE_VERBS
+    + r"\b|\bupdated\b",
+    re.IGNORECASE,
+)
+_TASK_WORD = re.compile(
+    r"\b(?:tasks?|deadlines?|due dates?|to-?dos?)\b", re.IGNORECASE
+)
+_SENTENCE_END = re.compile(r"[.!?\n]+")
+
+CANNOT_CHANGE_REPLY = (
+    "I can't save or change tasks myself. To add a new task, tell me what it "
+    "is and when it's due, and I'll suggest it for you to review. To change "
+    "an existing task, open it in the Tasks tab."
+)
+
+
+def claims_a_change(text: str) -> bool:
+    """Whether a generated reply says that tasks were saved or changed."""
+
+    return any(
+        _CHANGE_PHRASE.search(sentence) and _TASK_WORD.search(sentence)
+        for sentence in _SENTENCE_END.split(text)
+    )
+
 
 def to_plain_text(text: str) -> str:
     """Remove the Markdown a small model still writes now and then."""
@@ -105,4 +144,9 @@ def generate_chat_reply(
         options={"temperature": 0.3, "num_predict": REPLY_MAX_TOKENS},
     )
 
-    return to_plain_text(content) or EMPTY_REPLY
+    reply = to_plain_text(content)
+
+    if claims_a_change(reply):
+        return CANNOT_CHANGE_REPLY
+
+    return reply or EMPTY_REPLY
