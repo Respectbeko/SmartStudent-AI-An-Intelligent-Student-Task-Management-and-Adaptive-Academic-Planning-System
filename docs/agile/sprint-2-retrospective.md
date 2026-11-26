@@ -1,6 +1,6 @@
 # Sprint 2 retrospective
 
-**Status: draft by Person S.** Person J and Person Z: please add your own points, change anything you disagree with, and agree on the actions. Tick "Complete a sprint retrospective" in issue #7 after that.
+**Status: final, agreed by Person S, Person J and Person Z on 2026-11-26.**
 
 **Sprint:** 2, task management and LLM (about 2026-11-21 to 2026-11-25).
 **Result:** the app and backend parts were done and on `main` at the sprint end. The AI service part followed on 2026-11-26 (PR #32, review fixes #35–#38), so chat and natural-language task creation now work with the real AI service.
@@ -29,12 +29,12 @@
 | Book the sprint demo and the retrospective at sprint planning, not at the end | team | dates in #7 |
 | Check a new endpoint against the contract before building it | Person J | PR description |
 
-## Team additions (fill in)
+## Team additions
 
 | Person | Went well | Didn't go well | Suggested action |
 |---|---|---|---|
-| Person S | | | |
+| Person S | All Sprint 2 app items are on `main` (#4, #6, #8, #18, #19, #21). The app was built against in-app fakes behind the repository layer, so it never waited for the backend. Tests caught real bugs before merge: a slow load that overwrote a newer save in the cache, and a flaky save test. The end-to-end run against the real backend on 2026-11-25 found no bugs. | Contract changes during the sprint (v0.3.1, then v0.4) meant reworking DTOs, and many questions waited on #3. Chat and AI task creation could only be tested against a stand-in AI service until after the sprint. The demo and the retrospective were left to the end. | Fix the contract version at sprint planning and send open questions in one round. Test the app against the real AI service as soon as its first endpoint is pushed. |
 | Person J | All Sprint 2 backend items are on `main`, each with tests (273, also on PostgreSQL 17). The answers on #3 fixed the contract early (`due_date`, `category`, PATCH `null`, `X-Timezone`). MCP tools are read only and check the student on every call. The server won't start without real secrets, so no default key can leak through GitHub. | The first foundation (PR #10, #12) was built before contract v0.4 was settled and had to be redone. Backend PRs were merged without a second reviewer. `localhost` URLs made each database connection on Windows take up to 30 s until they were changed to `127.0.0.1` (PR #23). `tasks/extract` and chat could only be tested against a stand-in AI service. | Agree on the AI service's request and response shapes with Person Z (#9) before building the backend side. A teammate reviews each backend PR before merge. |
 | Person Z | Finalizing the read-only MCP contract (`list_tasks`, `get_task`) and the proposal-only task boundary early kept the AI-service and backend integration clean without schema drift. The 206-test `pytest` suite caught edge cases early, such as `httpx2` streamable HTTP compatibility, deadline field slips and false-positive task extraction. | Live end-to-end testing with a non-empty persisted task was left until the end of the sprint, so live MCP formatting and time zone edge cases were only caught in PR review. Local hardware limits (8 GB RAM / 4 GB VRAM) needed extra prompt and timeout tuning. | Run a 15-minute live integration smoke check across Android, backend and `ai-service` mid-sprint (before opening final PRs) whenever a new cross-service contract is added. |
 
-**Agreed on (date):**
+**Agreed on:** 2026-11-26, by Person S, Person J and Person Z (rows and actions above).
