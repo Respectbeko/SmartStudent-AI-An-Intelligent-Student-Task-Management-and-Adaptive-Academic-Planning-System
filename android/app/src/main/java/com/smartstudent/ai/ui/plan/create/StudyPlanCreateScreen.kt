@@ -183,7 +183,8 @@ private fun PeriodSection(state: StudyPlanCreateUiState, actions: StudyPlanCreat
     val form = state.form
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel(stringResource(R.string.plan_create_period))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // FlowRow: with large fonts the "To" button moves to its own line instead of being squeezed.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { pickStart = true }, enabled = state.canStart) {
                 Text(stringResource(R.string.plan_create_from, form.startDate.format(formDateFormatter)))
             }
