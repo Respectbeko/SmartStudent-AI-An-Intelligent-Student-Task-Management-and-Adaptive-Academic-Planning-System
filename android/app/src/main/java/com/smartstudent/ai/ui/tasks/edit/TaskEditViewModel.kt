@@ -44,11 +44,19 @@ data class TaskEditUiState(
 ) {
     private val validation: TaskFormErrors get() = validateTaskDraft(draft)
 
-    /** Errors to show now: length errors as you type, "required" only after a save attempt. */
+    /**
+     * Errors to show now: length errors as you type, "required" only after a save attempt. A too-small
+     * estimate also waits for the save attempt, so typing "90" doesn't flash an error at "9".
+     */
     val errors: TaskFormErrors
         get() {
             val all = validation
-            return if (submitAttempted || all.title != TitleError.REQUIRED) all else all.copy(title = null)
+            if (submitAttempted) return all
+            val estimateTooBig = (draft.estimatedMinutes ?: 0) > TaskFieldLimits.ESTIMATE_MAX_MINUTES
+            return all.copy(
+                title = all.title.takeIf { it != TitleError.REQUIRED },
+                estimateOutOfRange = all.estimateOutOfRange && estimateTooBig,
+            )
         }
 
     val hasUnsavedChanges: Boolean get() = !saved && draft != original
@@ -119,6 +127,9 @@ class TaskEditViewModel(
     fun onDescriptionChange(value: String) = editDraft { it.copy(description = value.capped()) }
     fun onPriorityChange(value: TaskPriority) = editDraft { it.copy(priority = value) }
 
+    /** The estimate field's text; see [parseEstimateInput]. Empty removes the estimate. */
+    fun onEstimatedMinutesChange(text: String) = editDraft { it.copy(estimatedMinutes = parseEstimateInput(text)) }
+
     /** Null removes the deadline (and its time). */
     fun onDueDateChange(value: LocalDate?) = editDraft { it.withDueDate(value) }
 
@@ -176,6 +187,7 @@ private const val KEY_DUE_DATE = "draft.dueDate"
 private const val KEY_DUE_TIME = "draft.dueTime"
 private const val KEY_PRIORITY = "draft.priority"
 private const val KEY_CATEGORY = "draft.category"
+private const val KEY_ESTIMATE = "draft.estimatedMinutes"
 
 private fun SavedStateHandle.saveDraft(draft: TaskDraft) {
     this[KEY_TITLE] = draft.title
@@ -185,6 +197,7 @@ private fun SavedStateHandle.saveDraft(draft: TaskDraft) {
     this[KEY_DUE_TIME] = draft.dueTime?.toString()
     this[KEY_PRIORITY] = draft.priority.name
     this[KEY_CATEGORY] = draft.category?.name
+    this[KEY_ESTIMATE] = draft.estimatedMinutes?.toString()
 }
 
 private fun SavedStateHandle.restoreDraft(): TaskDraft? {
@@ -197,5 +210,6 @@ private fun SavedStateHandle.restoreDraft(): TaskDraft? {
         dueTime = get<String>(KEY_DUE_TIME)?.let(LocalTime::parse),
         priority = TaskPriority.entries.firstOrNull { it.name == get<String>(KEY_PRIORITY) } ?: TaskPriority.MEDIUM,
         category = TaskCategory.entries.firstOrNull { it.name == get<String>(KEY_CATEGORY) },
+        estimatedMinutes = get<String>(KEY_ESTIMATE)?.toIntOrNull(),
     )
 }

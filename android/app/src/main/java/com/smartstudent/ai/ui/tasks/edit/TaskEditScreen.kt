@@ -42,6 +42,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,6 +55,7 @@ import com.smartstudent.ai.ui.common.AppTimePickerDialog
 import com.smartstudent.ai.ui.common.UiState
 import com.smartstudent.ai.ui.common.UiStateContent
 import com.smartstudent.ai.ui.common.asString
+import com.smartstudent.ai.ui.common.durationLabel
 import com.smartstudent.ai.ui.common.label
 import com.smartstudent.ai.ui.theme.SmartStudentTheme
 import java.time.LocalDate
@@ -76,6 +78,7 @@ fun TaskEditRoute(
             onCourseChange = viewModel::onCourseChange,
             onDescriptionChange = viewModel::onDescriptionChange,
             onPriorityChange = viewModel::onPriorityChange,
+            onEstimatedMinutesChange = viewModel::onEstimatedMinutesChange,
             onDueDateChange = viewModel::onDueDateChange,
             onDueTimeChange = viewModel::onDueTimeChange,
             onSave = viewModel::save,
@@ -92,6 +95,11 @@ data class TaskEditActions(
     val onCourseChange: (String) -> Unit = {},
     val onDescriptionChange: (String) -> Unit = {},
     val onPriorityChange: (TaskPriority) -> Unit = {},
+    /**
+     * The estimate field's text. Null hides the field: AI proposals can't carry an estimate when
+     * they're confirmed (contract v0.5), so the proposal review leaves it out.
+     */
+    val onEstimatedMinutesChange: ((String) -> Unit)? = null,
     val onDueDateChange: (LocalDate?) -> Unit = {},
     val onDueTimeChange: (LocalTime?) -> Unit = {},
     val onSave: () -> Unit = {},
@@ -257,7 +265,39 @@ internal fun TaskForm(
             onDateChange = actions.onDueDateChange,
             onTimeChange = actions.onDueTimeChange,
         )
+
+        actions.onEstimatedMinutesChange?.let { onChange ->
+            EstimateField(draft.estimatedMinutes, errors.estimateOutOfRange, enabled, onChange)
+        }
     }
+}
+
+@Composable
+private fun EstimateField(minutes: Int?, outOfRange: Boolean, enabled: Boolean, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = minutes?.toString().orEmpty(),
+        onValueChange = onChange,
+        label = { Text(stringResource(R.string.task_field_estimate)) },
+        suffix = { Text(stringResource(R.string.task_estimate_suffix)) },
+        singleLine = true,
+        enabled = enabled,
+        isError = outOfRange,
+        supportingText = {
+            Text(
+                when {
+                    outOfRange -> stringResource(
+                        R.string.task_error_estimate_range,
+                        TaskFieldLimits.ESTIMATE_MIN_MINUTES,
+                        TaskFieldLimits.ESTIMATE_MAX_MINUTES,
+                    )
+                    minutes != null -> durationLabel(minutes.toLong())
+                    else -> stringResource(R.string.task_estimate_hint)
+                },
+            )
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -354,9 +394,10 @@ private fun TaskEditScreenPreview() {
                     course = "PHYS 102",
                     dueDate = LocalDate.now().plusDays(2),
                     priority = TaskPriority.HIGH,
+                    estimatedMinutes = 90,
                 ),
             ),
-            actions = TaskEditActions(),
+            actions = TaskEditActions(onEstimatedMinutesChange = {}),
             onClose = {},
         )
     }

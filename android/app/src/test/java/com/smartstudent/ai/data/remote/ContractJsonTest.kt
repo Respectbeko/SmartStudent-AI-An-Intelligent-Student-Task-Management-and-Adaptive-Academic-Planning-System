@@ -97,7 +97,8 @@ class ContractJsonTest {
         fun names(descriptor: SerialDescriptor) = (0 until descriptor.elementsCount).map(descriptor::getElementName).toSet()
         val create = names(TaskCreateRequest.serializer().descriptor)
 
-        assertEquals(create + "proposal_id", names(ConfirmedProposalDto.serializer().descriptor))
+        // v0.5: the confirm endpoint doesn't take estimated_minutes.
+        assertEquals(create - "estimated_minutes" + "proposal_id", names(ConfirmedProposalDto.serializer().descriptor))
         assertEquals(create + "status", names(TaskUpdateRequest.serializer().descriptor))
     }
 
@@ -117,7 +118,7 @@ class ContractJsonTest {
 
         assertEquals(created, JsonObject(confirmed - "proposal_id"))
         // A timed deadline also clears any due_date left from an earlier date-only deadline (v0.4).
-        assertEquals(JsonObject(created + ("due_date" to JsonNull)), draft.toPatchBody(istanbul))
+        assertEquals(JsonObject(created + ("due_date" to JsonNull) + ("estimated_minutes" to JsonNull)), draft.toPatchBody(istanbul))
     }
 
     @Test
@@ -373,5 +374,23 @@ class ContractJsonTest {
         )
         assertNull(parseApiErrorMessage(json, "<html>Bad gateway</html>"))
         assertNull(parseApiErrorMessage(json, null))
+    }
+
+    @Test
+    fun `v0_5 estimated_minutes decodes, is sent on create and update, cleared with null, never sent on confirm`() {
+        val base = """{"id":"1","title":"Essay","created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:00:00Z""""
+        assertEquals(90, json.decodeFromString<TaskDto>("$base,\"estimated_minutes\":90}").toDomain(istanbul).estimatedMinutes)
+        assertNull(json.decodeFromString<TaskDto>("$base,\"estimated_minutes\":null}").toDomain(istanbul).estimatedMinutes)
+        assertNull(json.decodeFromString<TaskDto>("$base}").toDomain(istanbul).estimatedMinutes)
+
+        val estimated = TaskDraft(title = "Essay", estimatedMinutes = 90)
+        assertEquals(JsonPrimitive(90), json.encodeToJsonElement(estimated.toCreateRequest(istanbul)).jsonObject["estimated_minutes"])
+        assertEquals(JsonPrimitive(90), estimated.toPatchBody(istanbul)["estimated_minutes"])
+        val confirmed = json.encodeToJsonElement(ConfirmedProposal("pt1", estimated).toDto(istanbul)).jsonObject
+        assertFalse("estimated_minutes" in confirmed)
+
+        val notEstimated = TaskDraft(title = "Essay")
+        assertFalse("estimated_minutes" in json.encodeToJsonElement(notEstimated.toCreateRequest(istanbul)).jsonObject)
+        assertEquals(JsonNull, notEstimated.toPatchBody(istanbul)["estimated_minutes"])
     }
 }

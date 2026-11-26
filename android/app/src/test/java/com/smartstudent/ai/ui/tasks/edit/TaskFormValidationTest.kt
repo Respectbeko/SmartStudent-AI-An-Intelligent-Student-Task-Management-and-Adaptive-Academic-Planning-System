@@ -88,4 +88,26 @@ class TaskFormValidationTest {
         val short = TaskDraft(title = "Essay", description = "x".repeat(cap))
         assertTrue(short.capInput() === short)
     }
+
+    @Test
+    fun `estimate is optional and must be 15 to 1440 minutes`() {
+        fun outOfRange(minutes: Int?) = validateTaskDraft(TaskDraft(title = "Essay", estimatedMinutes = minutes)).estimateOutOfRange
+        assertFalse(outOfRange(null))
+        assertFalse(outOfRange(TaskFieldLimits.ESTIMATE_MIN_MINUTES))
+        assertFalse(outOfRange(TaskFieldLimits.ESTIMATE_MAX_MINUTES))
+        assertTrue(outOfRange(TaskFieldLimits.ESTIMATE_MIN_MINUTES - 1))
+        assertTrue(outOfRange(TaskFieldLimits.ESTIMATE_MAX_MINUTES + 1))
+        assertTrue(validateTaskDraft(TaskDraft(title = "Essay", estimatedMinutes = 0)).hasErrors)
+    }
+
+    @Test
+    fun `estimate input keeps only ASCII digits, at most four`() {
+        assertNull(parseEstimateInput(""))
+        assertNull(parseEstimateInput("min"))
+        assertEquals(90, parseEstimateInput("90 min"))
+        assertEquals(90, parseEstimateInput("090"))
+        assertEquals(1234, parseEstimateInput("12345"))
+        assertEquals(5, parseEstimateInput("-5"))
+        assertNull(parseEstimateInput("\u0669\u0660")) // Arabic-Indic digits are ignored, not misread
+    }
 }

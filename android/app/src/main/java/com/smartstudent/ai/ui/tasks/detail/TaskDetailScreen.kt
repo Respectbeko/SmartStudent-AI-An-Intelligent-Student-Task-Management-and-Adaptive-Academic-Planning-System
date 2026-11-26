@@ -47,6 +47,7 @@ import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.ui.common.UiState
 import com.smartstudent.ai.ui.common.UiStateContent
 import com.smartstudent.ai.ui.common.asString
+import com.smartstudent.ai.ui.common.durationLabel
 import com.smartstudent.ai.ui.common.formatDueDate
 import com.smartstudent.ai.ui.common.label
 import com.smartstudent.ai.ui.theme.SmartStudentTheme
@@ -176,6 +177,10 @@ private fun TaskDetailContent(task: Task, actionsEnabled: Boolean, onSetStatus: 
             task.dueAt?.let { formatDueDate(it, task.dueDateOnly) } ?: stringResource(R.string.task_no_deadline),
         )
         DetailRow(stringResource(R.string.task_detail_priority), task.priority.label())
+        DetailRow(
+            stringResource(R.string.task_detail_estimate),
+            task.estimatedMinutes?.let { durationLabel(it.toLong()) } ?: stringResource(R.string.task_no_estimate),
+        )
         DetailRow(stringResource(R.string.task_detail_status), task.status.label())
         Spacer(Modifier.height(8.dp))
         StatusActions(task.status, actionsEnabled, onSetStatus)

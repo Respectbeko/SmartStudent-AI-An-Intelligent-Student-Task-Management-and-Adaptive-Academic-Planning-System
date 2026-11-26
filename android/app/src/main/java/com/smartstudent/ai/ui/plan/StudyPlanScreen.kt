@@ -64,6 +64,7 @@ import com.smartstudent.ai.ui.common.UiState
 import com.smartstudent.ai.ui.common.MessageView
 import com.smartstudent.ai.ui.common.UiStateContent
 import com.smartstudent.ai.ui.common.asString
+import com.smartstudent.ai.ui.common.durationLabel
 import com.smartstudent.ai.ui.theme.SmartStudentTheme
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -421,17 +422,6 @@ internal fun SessionCard(session: StudySession, onClick: (() -> Unit)?, modifier
         Card(onClick = onClick, modifier = modifier.fillMaxWidth()) { content() }
     } else {
         Card(modifier = modifier.fillMaxWidth()) { content() }
-    }
-}
-
-@Composable
-private fun durationLabel(minutes: Long): String {
-    val hours = (minutes / 60).toInt()
-    val rest = (minutes % 60).toInt()
-    return when {
-        hours == 0 -> pluralStringResource(R.plurals.plan_minutes, rest, rest)
-        rest == 0 -> pluralStringResource(R.plurals.plan_hours, hours, hours)
-        else -> stringResource(R.string.plan_hours_minutes, hours, rest)
     }
 }
 

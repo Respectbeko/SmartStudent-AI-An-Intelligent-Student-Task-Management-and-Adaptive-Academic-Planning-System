@@ -211,7 +211,7 @@ class NetworkTaskRepositoryTest {
         assertEquals("PATCH", request.method)
         assertEquals("/api/v1/tasks/1", request.target)
         assertEquals(
-            """{"title":"Essay","due_date_only":false,"priority":"medium","description":null,"course":null,"due_at":null,"due_date":null}""",
+            """{"title":"Essay","due_date_only":false,"priority":"medium","description":null,"course":null,"due_at":null,"due_date":null,"estimated_minutes":null}""",
             request.bodyText(),
         )
     }
@@ -226,7 +226,7 @@ class NetworkTaskRepositoryTest {
         )
 
         assertEquals(
-            """{"title":"Essay","description":"Draft","course":"HIST 110","due_at":"2026-11-20T13:00:00+03:00","due_date_only":false,"priority":"medium","due_date":null}""",
+            """{"title":"Essay","description":"Draft","course":"HIST 110","due_at":"2026-11-20T13:00:00+03:00","due_date_only":false,"priority":"medium","due_date":null,"estimated_minutes":null}""",
             server.takeRequest().bodyText(),
         )
     }
@@ -625,5 +625,19 @@ class NetworkTaskRepositoryTest {
 
         assertEquals(listOf("2"), repository.observeTasks().first().map(Task::id))
         assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `createTask and updateTask send the estimate, and the saved task carries it`() = runTest {
+        val saved = taskJson("1", title = "Essay").replace("\"status\"", "\"estimated_minutes\":90,\"status\"")
+        enqueue(201, saved)
+        enqueue(200, saved)
+
+        val created = repository.createTask(TaskDraft(title = "Essay", estimatedMinutes = 90))
+        repository.updateTask("1", TaskDraft(title = "Essay", estimatedMinutes = 90))
+
+        assertEquals(90, created.estimatedMinutes)
+        assertTrue(server.takeRequest().bodyText()!!.contains("\"estimated_minutes\":90"))
+        assertTrue(server.takeRequest().bodyText()!!.contains("\"estimated_minutes\":90"))
     }
 }

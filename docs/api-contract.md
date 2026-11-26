@@ -292,11 +292,11 @@ Documents keep their own `status` (`processing → ready | failed`) instead of a
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `documents` | multipart/form-data with a single part named `file`. The part's `Content-Type` is one of the supported types below. | `202 Document` with `status: "processing"` · `413` larger than 10 MB · `415` unsupported type |
+| POST | `documents` | multipart/form-data with a single part named `file`. The part's `Content-Type` is one of the supported types below. | `202 Document` with `status: "processing"` · `409` 50 documents already · `413` larger than 10 MB · `415` unsupported type |
 | GET | `documents` | | `200 [Document]`, newest first |
-| GET | `documents/{id}` | | `200 Document` (the app polls this until `ready` or `failed`) |
-| DELETE | `documents/{id}` | | `204` |
-| POST | `assistant/ask` | `{"question": "…", "document_ids": null}` (`null` means all ready documents) | `200 Answer` |
+| GET | `documents/{id}` | | `200 Document` (the app polls this until `ready` or `failed`) · `404` |
+| DELETE | `documents/{id}` | | `204` · `404` unknown or another student's (the app counts it as success) |
+| POST | `assistant/ask` | `{"question": "…", "document_ids": null}` (`null` means all ready documents) | `200 Answer` · `404`/`409` for `document_ids` · `422` · `503` AI unavailable |
 
 Supported upload types (new in v0.2):
 
@@ -402,9 +402,9 @@ Received on 2026-11-24 in GitHub issues #3 (Person J) and #9 (Person Z). Where t
 | Web sources | Planned for RAG, clearly marked, with a URL; citation shape to be agreed (Person Z). |
 | Backend ⇄ AI | MCP tools scoped to the student: tasks, availability, document metadata. The backend passes the current UTC time and the student's time zone to the AI (Person J). |
 | AI permissions | Agreed by all three on 2026-11-25 (issue #9): over MCP the AI only reads tasks (`list_tasks`, `get_task`). Proposals come back in the AI service's answers (`extract-tasks`, `chat`), not through an MCP tool; `create_proposed_task` was dropped the same day so each chat reply keeps its own proposals. Updates and deletes are suggested in the reply text only; proposed changes are postponed until after the MVP (Person Z, Person J, Person S). See [Architecture](#architecture). |
-| Backend ⇄ AI calls | Agreed on issue #9: `POST /internal/v1/extract-tasks` and `POST /internal/v1/chat` with `X-Internal-API-Key`, both answering `{"proposals", "warnings"}` with the same proposal fields (`title`, `description`, `course`, `due_date_only`, `due_date`, `due_at`, `priority`, `category`, `evidence`, `source_document_id`); chat adds `content` and `citations`. The AI service may send categories capitalized; the backend lower-cases them, so the API always uses the lower-case values. The AI service stores no conversations: the backend sends up to the last 10 messages as `history` (Person Z, Person S; Person J to confirm the chat side). |
+| Backend ⇄ AI calls | Agreed on issue #9: `POST /internal/v1/extract-tasks` and `POST /internal/v1/chat` with `X-Internal-API-Key`, both answering `{"proposals", "warnings"}` with the same proposal fields (`title`, `description`, `course`, `due_date_only`, `due_date`, `due_at`, `priority`, `category`, `evidence`, `source_document_id`); chat adds `content` and `citations`. The AI service may send categories capitalized; the backend lower-cases them, so the API always uses the lower-case values. The AI service stores no conversations: the backend sends up to the last 10 messages as `history` (Person Z, Person S). The backend's chat side is built as proposed (PR #22) and confirmed for Person J on 2026-11-26, see [Backend decisions (v0.5)](#backend-decisions-v05-2026-11-25). |
 | Local testing | `health`, `auth/*` and `tasks/*` (including `tasks/extract` and confirm) run locally on port 8000 (`http://10.0.2.2:8000/api/v1/` from the emulator) since 2026-11-25 (backend on `main`, PR #15–#17). The app was tested against them on the emulator. |
-| Demo URL | Local `http://10.0.2.2:8000/api/v1/` for now; LAN IP, tunnel or VM for the demo, to be decided before Sprint 5 (Person J). |
+| Demo URL | Local `http://10.0.2.2:8000/api/v1/` for now. Decided on 2026-11-26 for Person J: a local network, see [Backend decisions (v0.5)](#backend-decisions-v05-2026-11-25). |
 
 ## Backend decisions (v0.4, 2026-11-25)
 
@@ -430,8 +430,10 @@ Person S decided the backend's v0.5 questions, because Person J is busy (he keep
 | 2. Study-plan limits | As drafted: start today or later, at most 14 days, `daily_study_minutes` `null` or 30–720, `task_ids` `null` or 1–100 own open tasks. `422` with a student-readable `detail` otherwise. |
 | 3. Current plan and expiry | As drafted: `study-plans/current` returns only the confirmed plan (`404` if none); proposed plans expire after 24 h (`410`); `DELETE study-plans/{id}` discards a proposed plan; confirming replaces the previous confirmed plan. |
 | 4. Free times | Local `"HH:MM"` times with weekday names, as in [Free times](#free-times-sprint-3-v05-proposal). The `availabilities` table changes to store them as sent (a migration from 0–6 and UTC). |
-| 6. Estimated effort | `estimated_minutes` joins Task, TaskCreate and TaskUpdate as an optional, nullable field (15–1440). The backend stores `null` when it isn't given (no default of 60, so the fallback below applies). Without it, the planner uses 180 / 120 / 60 minutes for high / medium / low priority. The app's task form adds the field in a later step. |
+| 6. Estimated effort | `estimated_minutes` joins Task, TaskCreate and TaskUpdate as an optional, nullable field (15–1440). The backend stores `null` when it isn't given (no default of 60, so the fallback below applies). Without it, the planner uses 180 / 120 / 60 minutes for high / medium / low priority. The app's task form sets it when a task is created or edited (an emptied field sends `null`). The confirm body for proposals doesn't take it, so the student adds an estimate after saving. |
 | 7. Who plans (new) | **The backend schedules, the AI advises.** See below. |
+| 8. Chat side of the backend ⇄ AI call (2026-11-26) | Confirmed as built in PR #22: the backend sends up to the last 10 messages as `history`, waits at most 75 s, and answers `503` to the app when the AI service fails, times out or answers something unusable. |
+| 9. Demo URL (2026-11-26) | A local network, no tunnel or VM. The backend, the AI service and Ollama run on one laptop (`uvicorn --host 0.0.0.0 --port 8000`); the phone joins the same Wi-Fi, or the laptop's hotspot if the university Wi-Fi keeps devices apart. The app gets a demo build whose base URL is the laptop's address (`http://<LAN IP>:8000/api/v1/`), set when it's built; only that build allows plain HTTP. A tunnel would need internet and put the backend online, and a VM can't run Ollama well. Set up in Sprint 5. |
 
 How a plan is made (decision 7):
 1. `study-plans/generate` checks the request, creates the job and answers `202`. The job loads the open tasks, the free times and the period.
@@ -440,10 +442,35 @@ How a plan is made (decision 7):
 4. If the AI is unavailable, slow or answers something unusable, the backend schedules with its own order (earliest deadline first, then priority) and estimates, and the `summary` says the plan was made without the AI. The job still succeeds.
 5. The plan is saved as `proposed`. Nothing changes until the student confirms it.
 
+## Backend decisions (Sprint 4, 2026-11-26)
+
+Person S decided the backend side of [Documents and academic assistant](#documents-and-academic-assistant-sprint-4-proposal) for Person J (he agreed that we decide; he can still raise changes). Text extraction, chunking, embeddings, retrieval and answers stay with Person Z; the internal calls below are proposals for him (open question 6).
+
+| Topic | Decision |
+|---|---|
+| 1. Storage | Files are stored on the backend's disk under `UPLOAD_DIR` (outside the repo), named by the document id, never by the uploaded filename. The database keeps only the metadata. The file is kept until the student deletes the document or the account. |
+| 2. Upload checks | The backend reads the upload in pieces and stops at 10 MB (`413`), whatever `Content-Length` says. It checks the real type from the file's first bytes (PDF, PNG, JPEG; DOCX and XLSX as ZIP files with `word/document.xml` or `xl/workbook.xml`), and the result must match the part's `Content-Type`, otherwise `415`. DOCX and XLSX files that unpack to more than 100 MB are `415` too (zip bombs). The filename is reduced to its last path part, without control characters, at most 255 characters (`"document"` if nothing is left). |
+| 3. Limit per student | At most 50 documents per student. Another upload is `409` with a student-readable `detail` ("You have 50 documents. Delete one to upload another."). |
+| 4. Processing | After `202`, a background task sends the file to the AI service, one document at a time per backend (one Ollama). Before that, the backend checks what it can cheaply: PDF page count (sets `page_count`, more than 100 pages → `failed`) and image size (more than about 20 MP → `failed`). The AI service checks DOCX pages and answers `page_count` for DOCX. If the AI service is down, times out (10 min) or answers something unusable, the document ends `failed` with "This document couldn't be processed. Please try uploading it again." A document still `processing` after 15 minutes (for example after a restart) is reported as `failed`. |
+| 5. Delete | `DELETE documents/{id}` deletes the row and the file and answers `204`; unknown or another student's id is `404` (the app counts it as success, like tasks). Deleting while `processing` is allowed. The backend then asks the AI service to delete the document's chunks, and retries in the background if it's down, so a deleted document never comes back in answers (see 7). Tasks and proposals made from it stay; their `source_document_id` may then point to a deleted document. |
+| 6. Access | Every document endpoint is scoped to the signed-in student; another student's id is always `404`. `document_ids` on `chat/messages`, `assistant/ask` and `tasks/extract`: unknown or another student's → `404`, not `ready` → `409` (as `extract` does today). |
+| 7. Which documents the AI may use | The backend resolves `document_ids: null` to the list of the student's `ready` documents and always sends that explicit list to the AI service. The AI service searches only those. Citations are untrusted: a citation to a document outside the list is dropped, `document_name` comes from the backend's database, `page` must be within 1 and `page_count` (else `null`), `excerpt` and `location` are cut to 500 and 200 characters. |
+| 8. `assistant/ask` | Synchronous, like chat: `question` 1–2000 characters (`422`), 75 s backend timeout, `503` when the AI fails. Nothing is stored (no history). With no `ready` documents the backend answers `200` `insufficient_evidence` with no citations, without calling the AI (until web sources are agreed). `answered` without an `answer` is turned into `insufficient_evidence`. |
+| 9. Extraction from a document | `tasks/extract` with `document_id` becomes the `task_extraction` job (see [Jobs](#jobs-agreed-in-v04)). The backend calls `extract-tasks` with `document_id` instead of `message`; the AI service reads its own chunks. 10 min timeout; a failure ends the job `failed` with a readable `error_message`. A proposal's `source_document_id` is kept only if it's the requested document. |
+| 10. MCP | One new read-only tool, `list_documents`, scoped to `X-Student-ID` like the others: id, filename, `content_type`, `status`, `page_count`, `uploaded_at`, only the student's own documents. No tool returns file content. This is the "approved academic search" side of the backend: the AI may only search documents the backend names (7) or this tool lists. |
+| 11. Web sources | Until Person Z confirms the shape (open question 1), the backend drops `"source": "web"` citations, and those without a `https://` `url`. |
+
+Proposed internal calls (open question 6, all with `X-Internal-API-Key`, `X-Student-ID`):
+- `POST /internal/v1/documents` (multipart: `file`, plus `document_id`, `filename`, `content_type`) → `200 {"page_count": 12 | null, "warnings": []}`, or `422 {"error_message": "…"}` for a file it can't read (shown to the student as the document's `error_message`).
+- `DELETE /internal/v1/documents/{document_id}` → `204`, also when it doesn't know the id.
+- `POST /internal/v1/ask` `{"student_id", "question", "document_ids", "timezone", "current_time_utc"}` → `200 {"status", "answer", "citations", "warnings"}`, citations as `{document_id, page, location, excerpt}` (the backend adds `document_name`).
+- `extract-tasks` and `chat` gain `document_ids` / `document_id` as described in 7 and 9.
+
 ## Open questions (v0.5)
 
 1. **Web citations (Person Z, Sprint 4):** confirm the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal). The backend accepts it.
 5. **Plan advice (Person Z, issue #9 section D, questions 15–17):** the request and answer of the advice call above, the planning agents' handoffs, and how long advice takes on the 3B model (the backend would wait at most about 60 s before planning without it).
+6. **Documents (Person Z, issue #9 section C, questions 12–14):** the internal calls proposed under [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26), how "insufficient evidence" is decided, the `location` formats, and how long processing takes on his machine (the backend waits at most 10 minutes).
 
 ## Changelog
 
@@ -453,6 +480,9 @@ How a plan is made (decision 7):
 - Open questions 2–6 added.
 - Backend decisions (v0.5) by Person S: questions 2–4 as drafted, optional `estimated_minutes` on tasks, and the backend schedules while the AI advises (new decision 7; `generate` no longer answers `503` when the AI is down). Open questions narrowed to 1 and 5 (Person Z).
 - 2026-11-26 (backend): sessions last at least 30 minutes, unless the whole task needs less, and never leave a rest under 30 minutes (no 15-minute leftovers). No change to the wire format.
+- 2026-11-26 (backend): decisions 8 (chat side of the AI call confirmed as built) and 9 (demo on a local network with a demo build of the app), taken for Person J. No change to the wire format.
+- 2026-11-26 (backend): new section [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26), taken for Person J: storage, upload checks, 50 documents per student (`409`), processing and its limits, delete (`404` for an unknown id), access, the explicit document list sent to the AI, `assistant/ask` rules, document extraction as a job, MCP `list_documents`; new open question 6 (Person Z).
+- 2026-11-26 (app): the task form sends `estimated_minutes` on create and edit, and `null` to clear it. Not part of the proposal confirm body. No change to the wire format.
 
 **v0.4 (2026-11-24)**, after Person J's answers in issue #3 and Person Z's in issue #9:
 - Deadlines: new `due_date` (`"YYYY-MM-DD"`) for date-only deadlines on Task, TaskCreate, TaskUpdate, ProposedTask and the confirm body. The backend computes `due_at` from it. `null` clears it on PATCH.

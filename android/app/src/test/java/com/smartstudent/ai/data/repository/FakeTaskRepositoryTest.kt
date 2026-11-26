@@ -109,4 +109,13 @@ class FakeTaskRepositoryTest {
         assertEquals(2, created.map { it.id }.toSet().size)
         assertEquals(created, repository.observeTasks().first().takeLast(2))
     }
+
+    @Test
+    fun `create and update keep the estimate, and an update without one clears it`() = runTest {
+        val created = repository.createTask(TaskDraft(title = "Essay", estimatedMinutes = 90))
+        assertEquals(90, created.estimatedMinutes)
+
+        assertEquals(45, repository.updateTask(created.id, TaskDraft(title = "Essay", estimatedMinutes = 45)).estimatedMinutes)
+        assertNull(repository.updateTask(created.id, TaskDraft(title = "Essay")).estimatedMinutes)
+    }
 }
