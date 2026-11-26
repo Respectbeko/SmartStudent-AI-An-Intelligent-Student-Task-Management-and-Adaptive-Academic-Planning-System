@@ -101,6 +101,8 @@ In Sprint 2, `app/agents/chat_orchestrator.py` uses deterministic, clause-level 
 
 Bounded conversation history (`app/chat_history.py`, capped at the latest 10 `user`/`assistant` messages and 2,000 characters per message, with trailing duplicate removal) is passed into `detect_chat_intents()` and `extract_task_proposals()` to resolve follow-up references, and into `generate_chat_reply()` so follow-up questions are answered in context.
 
+Task lists in earlier assistant turns are rewritten as a short read-only note ("The app showed the student their saved tasks here, read only: …") before they reach the model. qwen2.5:3b otherwise copies the list's template: after "What tasks do I have?", a new task such as "The physics report is due Wednesday" was not extracted, and the generated reply claimed "Your task is updated". As a second safeguard, a generated reply that claims a task was saved, changed, moved or deleted is replaced by a fixed answer that points to suggestions and the Tasks tab (`claims_a_change()` in `app/agents/chat_reply.py`).
+
 ### 4.3 Planned Multi-Agent Orchestration (Sprints 3–5)
 
 As Study Planning (Sprint 3) and RAG Document Assistance (Sprint 4) are added, the orchestrator will expand from two-way intent routing (`retrieve_tasks` / `extract_tasks`) into a stateful multi-step workflow (using LangGraph or structured Python state orchestration) that coordinates:
