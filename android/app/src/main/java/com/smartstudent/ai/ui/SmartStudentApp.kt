@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -62,7 +63,8 @@ private fun MainApp() {
                             selected = currentDestination.isOn(destination),
                             onClick = { navController.navigateToTopLevel(destination) },
                             icon = { Icon(painterResource(destination.icon), contentDescription = null) },
-                            label = { Text(label) },
+                            // One line: with large fonts a wrapped label breaks mid-word ("Dashbo/ard").
+                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
