@@ -15,7 +15,7 @@ from app.config import (
     OLLAMA_TIMEOUT_SECONDS,
 )
 from app.errors import OllamaUnavailableError
-from app.schemas.proposal import ProposalResponse
+from app.schemas.proposal import ProposalResponse, TaskProposal
 from app.schemas.task import TaskExtraction
 
 
@@ -24,9 +24,14 @@ logger = logging.getLogger(__name__)
 
 def _ollama_chat(
     messages: list[dict[str, str]],
-    response_format: dict,
+    response_format: dict | None,
+    timeout: float | None = None,
+    options: dict | None = None,
 ) -> str:
     """Call Ollama with a bounded timeout and a safe failure mode.
+
+    `response_format` is a JSON schema for structured answers, or None for
+    plain text. `timeout` defaults to OLLAMA_TIMEOUT_SECONDS.
 
     Connection problems, server/model errors, and timeouts become
     `OllamaUnavailableError`, which the endpoint maps to a 503. Logs contain
@@ -35,7 +40,7 @@ def _ollama_chat(
 
     client = Client(
         host=OLLAMA_BASE_URL,
-        timeout=OLLAMA_TIMEOUT_SECONDS,
+        timeout=timeout or OLLAMA_TIMEOUT_SECONDS,
     )
 
     try:
@@ -43,7 +48,7 @@ def _ollama_chat(
             model=OLLAMA_MODEL,
             messages=messages,
             format=response_format,
-            options={"temperature": 0},
+            options={"temperature": 0, **(options or {})},
         )
     except ResponseError as error:
         logger.warning(
@@ -387,35 +392,114 @@ def extract_task_proposals(
         response_format=ProposalResponse.model_json_schema(),
     )
 
+    return parse_proposal_response(raw_content)
+
+
+UNREADABLE_RESPONSE_WARNING = (
+    "The AI response could not be validated. Please try again."
+)
+
+_CATEGORY_SPELLING = {
+    value.casefold(): value
+    for value in (
+        "Assignment", "Exam", "Project", "Quiz", "Presentation", "Other",
+    )
+}
+
+
+def _normalise_proposal(proposal: dict) -> dict:
+    """Fix spellings and deadline flags the model often gets slightly wrong.
+
+    Nothing is invented: a category or priority that can't be mapped becomes
+    null (the backend then uses its defaults), and a date wins over a time
+    when the model sends both.
+    """
+
+    proposal = dict(proposal)
+
+    category = proposal.get("category")
+    if isinstance(category, str):
+        proposal["category"] = _CATEGORY_SPELLING.get(
+            category.strip().casefold()
+        )
+
+    priority = proposal.get("priority")
+    if isinstance(priority, str):
+        priority = priority.strip().casefold()
+        proposal["priority"] = (
+            priority if priority in {"low", "medium", "high"} else None
+        )
+
+    for field in ("due_date", "due_at"):
+        value = proposal.get(field)
+        if isinstance(value, str) and not value.strip():
+            proposal[field] = None
+
+    if proposal.get("due_date") is not None:
+        proposal["due_at"] = None
+        proposal["due_date_only"] = True
+    else:
+        proposal["due_date_only"] = False
+
+    # Evidence is reserved for Sprint 4 documents.
+    proposal["evidence"] = None
+    return proposal
+
+
+def parse_proposal_response(raw_content: str) -> ProposalResponse:
+    """The model's JSON answer as checked proposals.
+
+    Each proposal is validated on its own, so one unreadable proposal (for
+    example a deadline without a time zone) is left out with a warning
+    instead of discarding every other proposal in the answer.
+    """
+
     try:
         raw_data = json.loads(raw_content)
+    except json.JSONDecodeError:
+        raw_data = None
 
-        if isinstance(raw_data, dict):
-            proposals = raw_data.get("proposals", [])
-
-            if isinstance(proposals, list):
-                for proposal in proposals:
-                    if not isinstance(proposal, dict):
-                        continue
-
-                    if proposal.get("due_date") is not None:
-                        proposal["due_date_only"] = True
-                    elif proposal.get("due_at") is not None:
-                        proposal["due_date_only"] = False
-                    else:
-                        proposal["due_date_only"] = False
-
-        result = ProposalResponse.model_validate(raw_data)
-
-        for proposal in result.proposals:
-            proposal.evidence = None
-
-        return result
-
-    except (json.JSONDecodeError, ValidationError):
+    if not isinstance(raw_data, dict):
         logger.warning("Task proposal response could not be validated.")
-        return ProposalResponse(
-            warnings=[
-                "The AI response could not be validated. Please try again."
-            ]
+        return ProposalResponse(warnings=[UNREADABLE_RESPONSE_WARNING])
+
+    raw_proposals = raw_data.get("proposals") or []
+    raw_warnings = raw_data.get("warnings") or []
+
+    if not isinstance(raw_proposals, list):
+        logger.warning("Task proposal response could not be validated.")
+        return ProposalResponse(warnings=[UNREADABLE_RESPONSE_WARNING])
+
+    proposals: list[TaskProposal] = []
+    unreadable = 0
+
+    for item in raw_proposals:
+        if not isinstance(item, dict):
+            unreadable += 1
+            continue
+
+        try:
+            proposals.append(
+                TaskProposal.model_validate(_normalise_proposal(item))
+            )
+        except ValidationError:
+            unreadable += 1
+
+    warnings = (
+        [w for w in raw_warnings if isinstance(w, str) and w.strip()]
+        if isinstance(raw_warnings, list)
+        else []
+    )
+
+    if unreadable:
+        logger.warning(
+            "%d task proposal(s) could not be validated.", unreadable
         )
+        warnings.append(
+            "1 suggested task couldn't be read and was left out."
+            if unreadable == 1
+            else f"{unreadable} suggested tasks couldn't be read "
+            "and were left out."
+        )
+
+    return ProposalResponse(proposals=proposals, warnings=warnings)

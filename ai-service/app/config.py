@@ -18,7 +18,7 @@ def _env_seconds(name: str, default: float) -> float:
 
 OLLAMA_BASE_URL = os.getenv(
     "OLLAMA_BASE_URL",
-    "http://localhost:11434"
+    "http://127.0.0.1:11434"
 )
 
 OLLAMA_MODEL = os.getenv(
@@ -28,6 +28,14 @@ OLLAMA_MODEL = os.getenv(
 
 # The backend gives up after 75 seconds, so a model call must fail first.
 OLLAMA_TIMEOUT_SECONDS = _env_seconds("OLLAMA_TIMEOUT_SECONDS", 60.0)
+
+# All model calls of one chat message together (extraction, then maybe a
+# reply) must also finish before the backend's 75 seconds.
+CHAT_TIME_BUDGET_SECONDS = _env_seconds("CHAT_TIME_BUDGET_SECONDS", 65.0)
+
+# A reply call is only started with at least this much of the budget left;
+# otherwise the short fallback text is used.
+CHAT_REPLY_MIN_SECONDS = _env_seconds("CHAT_REPLY_MIN_SECONDS", 15.0)
 
 INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY")
 

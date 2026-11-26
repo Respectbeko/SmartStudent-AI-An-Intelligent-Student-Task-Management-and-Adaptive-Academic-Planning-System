@@ -161,3 +161,97 @@ def test_chat_endpoint_returns_safe_503_when_mcp_fails(monkeypatch):
     assert response.json() == {"detail": MCP_UNAVAILABLE}
     assert INTERNAL_KEY not in response.text
     assert STUDENT_ID not in response.text
+
+
+def _task(title, status="todo", due_at=None):
+    return {
+        "title": title,
+        "category": "exam",
+        "status": status,
+        "priority": "medium",
+        "due_date_only": False,
+        "due_date": None,
+        "due_at": due_at,
+    }
+
+
+def test_timed_deadline_is_shown_in_the_students_time_zone():
+    formatted = format_task_list(
+        {"tasks": [_task("OS Exam", due_at="2026-12-03T06:00:00Z")], "total": 1},
+        timezone="Europe/Istanbul",
+    )
+
+    assert "Due Dec 03, 2026 09:00" in formatted
+    assert "UTC" not in formatted
+
+
+def test_chat_reply_uses_the_request_time_zone(monkeypatch):
+    async def fake_list_student_tasks(**kwargs):
+        return {
+            "tasks": [_task("OS Exam", due_at="2026-12-03T06:00:00Z")],
+            "total": 1,
+        }
+
+    monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
+    monkeypatch.setattr(
+        chat_orchestrator, "list_student_tasks", fake_list_student_tasks
+    )
+
+    response = TestClient(main.app).post(
+        "/internal/v1/chat", headers=HEADERS, json=CHAT_BODY
+    )
+
+    assert response.status_code == 200
+    assert "Dec 03, 2026 09:00" in response.json()["content"]
+
+
+def _retrieve(monkeypatch, message, task_list):
+    async def fake_list_student_tasks(**kwargs):
+        return task_list
+
+    monkeypatch.setattr(
+        chat_orchestrator, "list_student_tasks", fake_list_student_tasks
+    )
+    return asyncio.run(retrieve_tasks_if_needed(message, STUDENT_ID, TIMEZONE))
+
+
+def test_unfinished_tasks_leave_out_done_ones(monkeypatch):
+    retrieved = _retrieve(
+        monkeypatch,
+        "Show my unfinished tasks",
+        {
+            "tasks": [_task("Essay", "done"), _task("Quiz"), _task("Lab", "in_progress")],
+            "total": 3,
+        },
+    )
+    formatted = format_task_list(retrieved, timezone=TIMEZONE)
+
+    assert "You have 2 unfinished task(s):" in formatted
+    assert "Essay" not in formatted
+    assert "Quiz" in formatted and "Lab" in formatted
+
+
+def test_no_unfinished_tasks(monkeypatch):
+    retrieved = _retrieve(
+        monkeypatch,
+        "any pending tasks?",
+        {"tasks": [_task("Essay", "done")], "total": 1},
+    )
+
+    assert format_task_list(retrieved) == "You have no unfinished tasks."
+
+
+def test_all_tasks_keep_done_ones(monkeypatch):
+    retrieved = _retrieve(
+        monkeypatch,
+        "What tasks do I have?",
+        {"tasks": [_task("Essay", "done"), _task("Quiz")], "total": 2},
+    )
+
+    assert "You have 2 task(s):" in format_task_list(retrieved)
+
+
+def test_count_says_when_only_the_first_tasks_are_listed():
+    formatted = format_task_list({"tasks": [_task("Quiz")], "total": 150})
+
+    assert formatted.startswith("You have 150 task(s). The first 1:")
