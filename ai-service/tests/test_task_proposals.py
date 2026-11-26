@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from app.agents import task_extraction
 
 
@@ -226,8 +228,8 @@ def test_one_unreadable_proposal_keeps_the_others(monkeypatch):
         {
             "proposals": [
                 {"title": "Physics Exam", "due_date": "2026-12-04"},
-                {"title": "Lab Report", "due_at": "2026-12-05T10:00:00"},
                 {"title": "   "},
+                {"title": ["not", "text"]},
                 "not an object",
             ],
             "warnings": [],
@@ -239,6 +241,59 @@ def test_one_unreadable_proposal_keeps_the_others(monkeypatch):
     assert [p.title for p in result.proposals] == ["Physics Exam"]
     assert result.warnings == [
         "3 suggested tasks couldn't be read and were left out."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("deadline", "expected"),
+    [
+        # A date or a time in the other field is moved.
+        ({"due_at": "2026-12-04"}, ("2026-12-04", None, True)),
+        (
+            {"due_date": "2026-12-04T10:00:00+03:00"},
+            (None, "2026-12-04T10:00:00+03:00", False),
+        ),
+        ({"due_at": "2026-12-04T07:00:00Z"}, (None, "2026-12-04T07:00:00Z", False)),
+    ],
+)
+def test_misplaced_deadline_is_moved(monkeypatch, deadline, expected):
+    _fake_ollama(
+        monkeypatch,
+        {"proposals": [{"title": "Physics Exam", **deadline}], "warnings": []},
+    )
+
+    result = _extract()
+
+    (proposal,) = result.proposals
+    assert (proposal.due_date, proposal.due_at, proposal.due_date_only) == expected
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    "deadline",
+    [
+        {"due_at": "2026-12-05T10:00:00"},  # no offset: never guessed
+        {"due_date": "December 5"},
+        {"due_date": "2026-02-30"},
+        {"due_at": 20261205},
+    ],
+)
+def test_unreadable_deadline_keeps_the_task_without_one(monkeypatch, deadline):
+    _fake_ollama(
+        monkeypatch,
+        {"proposals": [{"title": "Lab Report", **deadline}], "warnings": []},
+    )
+
+    result = _extract()
+
+    (proposal,) = result.proposals
+    assert proposal.title == "Lab Report"
+    assert (proposal.due_date, proposal.due_at, proposal.due_date_only) == (
+        None, None, False,
+    )
+    assert result.warnings == [
+        "The deadline of “Lab Report” couldn't be read, "
+        "so it has none. Please add it."
     ]
 
 

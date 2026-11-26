@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -430,20 +430,78 @@ def _normalise_proposal(proposal: dict) -> dict:
             priority if priority in {"low", "medium", "high"} else None
         )
 
-    for field in ("due_date", "due_at"):
-        value = proposal.get(field)
-        if isinstance(value, str) and not value.strip():
-            proposal[field] = None
-
-    if proposal.get("due_date") is not None:
-        proposal["due_at"] = None
-        proposal["due_date_only"] = True
-    else:
-        proposal["due_date_only"] = False
+    due_date, due_at, deadline_unreadable = _read_deadline(
+        proposal.get("due_date"), proposal.get("due_at")
+    )
+    proposal["due_date"] = due_date
+    proposal["due_at"] = due_at
+    proposal["due_date_only"] = due_date is not None
+    proposal["_deadline_unreadable"] = deadline_unreadable
 
     # Evidence is reserved for Sprint 4 documents.
     proposal["evidence"] = None
     return proposal
+
+
+def _as_date(value: str) -> str | None:
+    """`value` as a YYYY-MM-DD date, or None."""
+
+    if len(value) != 10:
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def _as_instant(value: str) -> str | None:
+    """`value` as an ISO-8601 time with an offset, or None.
+
+    A time without an offset is not guessed: the model was told to convert
+    the student's local time, so a missing offset means it didn't.
+    """
+
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return value
+
+
+def _read_deadline(raw_date, raw_at) -> tuple[str | None, str | None, bool]:
+    """The deadline as (due_date, due_at), and whether one that was sent
+    couldn't be read.
+
+    A date wins over a time. A date or a time put in the other field is
+    moved. Anything unreadable becomes "no deadline" so the task itself is
+    kept and the student adds the deadline; nothing is invented.
+    """
+
+    date_text = raw_date.strip() if isinstance(raw_date, str) else None
+    at_text = raw_at.strip() if isinstance(raw_at, str) else None
+    sent = bool(date_text or at_text) or (
+        raw_date is not None and not isinstance(raw_date, str)
+    ) or (raw_at is not None and not isinstance(raw_at, str))
+
+    for text in (date_text, at_text):
+        if text and (day := _as_date(text)):
+            return day, None, False
+
+    for text in (at_text, date_text):
+        if text and (instant := _as_instant(text)):
+            return None, instant, False
+
+    return None, None, sent
+
+
+def _deadline_warning(title: str) -> str:
+    # The same wording the backend uses for a deadline it can't read.
+    return (
+        f"The deadline of “{title}” couldn't be read, "
+        "so it has none. Please add it."
+    )
 
 
 def parse_proposal_response(raw_content: str) -> ProposalResponse:
@@ -471,6 +529,7 @@ def parse_proposal_response(raw_content: str) -> ProposalResponse:
         return ProposalResponse(warnings=[UNREADABLE_RESPONSE_WARNING])
 
     proposals: list[TaskProposal] = []
+    deadline_warnings: list[str] = []
     unreadable = 0
 
     for item in raw_proposals:
@@ -478,18 +537,25 @@ def parse_proposal_response(raw_content: str) -> ProposalResponse:
             unreadable += 1
             continue
 
+        normalised = _normalise_proposal(item)
+        deadline_unreadable = normalised.pop("_deadline_unreadable")
+
         try:
-            proposals.append(
-                TaskProposal.model_validate(_normalise_proposal(item))
-            )
+            proposal = TaskProposal.model_validate(normalised)
         except ValidationError:
             unreadable += 1
+            continue
+
+        proposals.append(proposal)
+        if deadline_unreadable:
+            deadline_warnings.append(_deadline_warning(proposal.title))
 
     warnings = (
         [w for w in raw_warnings if isinstance(w, str) and w.strip()]
         if isinstance(raw_warnings, list)
         else []
     )
+    warnings.extend(deadline_warnings)
 
     if unreadable:
         logger.warning(

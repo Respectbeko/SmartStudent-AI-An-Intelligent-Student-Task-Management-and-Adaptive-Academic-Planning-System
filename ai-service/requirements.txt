@@ -1,10 +1,14 @@
-ollama
-python-dotenv
-pydantic
-tzdata
-fastapi
-uvicorn
-httpx
+# Runtime dependencies. Python 3.12 or later. Pinned to the versions the
+# tests pass with; fastapi, pydantic, uvicorn, httpx2, mcp and tzdata match
+# backend/requirements.txt, so both services can share one machine.
+ollama==0.6.3
+python-dotenv==1.2.4
+pydantic==2.14.4
+tzdata==2026.6
+fastapi==0.165.0
+uvicorn==0.54.0
+# The ollama client uses httpx; app/agents/task_extraction.py catches its errors.
+httpx==0.28.1
 # mcp==2.3.0 depends on httpx2 and app/mcp/client.py imports it directly.
-httpx2>=2.10.0
+httpx2==2.16.2
 mcp==2.3.0

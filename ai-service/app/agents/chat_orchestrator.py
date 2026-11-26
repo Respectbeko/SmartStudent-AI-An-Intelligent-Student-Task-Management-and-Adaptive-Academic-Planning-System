@@ -488,7 +488,8 @@ def format_task_list(tasks_data: dict, timezone: str = "UTC") -> str:
         lines = [f"You have {len(tasks)} {kind}:"]
 
     for task in tasks:
-        title = task.get("title", "Untitled task")
+        # One line per task, even if a title contains line breaks.
+        title = " ".join(task["title"].split())
         category = task.get("category", "Other")
         status = task.get("status", "unknown")
         priority = task.get("priority", "medium")
