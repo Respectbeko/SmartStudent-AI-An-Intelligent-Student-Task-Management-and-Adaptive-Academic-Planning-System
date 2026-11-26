@@ -34,7 +34,7 @@
 | Person | Went well | Didn't go well | Suggested action |
 |---|---|---|---|
 | Person S | | | |
-| Person J | | | |
+| Person J | All Sprint 2 backend items are on `main`, each with tests (273, also on PostgreSQL 17). The answers on #3 fixed the contract early (`due_date`, `category`, PATCH `null`, `X-Timezone`). MCP tools are read only and check the student on every call. The server won't start without real secrets, so no default key can leak through GitHub. | The first foundation (PR #10, #12) was built before contract v0.4 was settled and had to be redone. Backend PRs were merged without a second reviewer. `localhost` URLs made each database connection on Windows take up to 30 s until they were changed to `127.0.0.1` (PR #23). `tasks/extract` and chat could only be tested against a stand-in AI service. | Agree on the AI service's request and response shapes with Person Z (#9) before building the backend side. A teammate reviews each backend PR before merge. |
 | Person Z | | | |
 
 **Agreed on (date):**
