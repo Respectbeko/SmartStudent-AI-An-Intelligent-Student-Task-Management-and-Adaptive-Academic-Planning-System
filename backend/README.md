@@ -68,6 +68,18 @@ Decided for contract v0.5 ("Backend decisions (v0.5)", decision 7). `study-plans
 
 Sessions keep the task's id and title even if the task is deleted later (no foreign key), as the contract allows. A database index keeps at most one confirmed plan per student.
 
+#### Scheduling limitations
+
+What the planner doesn't do (yet), so nobody relies on it:
+
+- **Studying already done doesn't count.** Sessions aren't marked as done, so a new plan schedules each open task's full needed time again, even if part of it was studied in an earlier plan. Students can lower `estimated_minutes` to reflect progress.
+- **A confirmed plan doesn't follow later changes.** Editing, finishing or deleting a task, or changing the free times, leaves the confirmed plan as it was (a deleted task's sessions keep the old title). The student makes a new plan to catch up.
+- **Placement is greedy, not optimal.** Free time goes to tasks in planning order (earliest deadline first, then priority, or the AI's order), so the planner can miss an arrangement that would fit more. What doesn't fit is reported in `unscheduled`, never dropped silently.
+- **Free times are the only calendar.** There are no fixed events (lectures, exams), preferred study times or per-task session lengths; the 90-minute maximum and the 15-minute break are fixed.
+- **Short leftovers wait.** No session is shorter than 30 minutes unless the whole task needs less, so a 45-minute task with only 40 free minutes waits for the next free time instead of being split into 30 + 15.
+- **Plans cover at most 14 days** (`PLAN_DAYS_MAX`), starting today or later.
+- **Plan jobs run inside the server process** (FastAPI background tasks, no separate worker). A restart loses a running job; `GET jobs/{id}` then reports it `failed` after `JOB_STALE_MINUTES` (10), and the student generates again. Several backend processes don't share the work.
+
 ## Setup
 
 Python 3.11 or later. Run everything from `backend/`.
