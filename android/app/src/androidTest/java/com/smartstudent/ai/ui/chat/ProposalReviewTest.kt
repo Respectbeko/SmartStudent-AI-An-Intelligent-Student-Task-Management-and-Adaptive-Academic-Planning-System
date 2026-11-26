@@ -101,6 +101,8 @@ class ProposalReviewTest {
         val titleField = hasSetTextAction() and hasText("Lab report 1")
         rule.onNode(titleField).performTextClearance()
         rule.onNodeWithText(string(R.string.task_error_title_required)).assertIsDisplayed()
+        // The confirm endpoint can't take an estimate (contract v0.5), so the review has no estimate field.
+        rule.onNodeWithText(string(R.string.task_field_estimate)).assertDoesNotExist()
         rule.onNode(hasSetTextAction() and hasText(string(R.string.task_field_title))).performTextInput("Lab report 1: circuits")
         rule.onNodeWithText(string(R.string.action_done)).performClick()
 

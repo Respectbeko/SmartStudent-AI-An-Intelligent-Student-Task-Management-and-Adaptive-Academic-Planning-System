@@ -56,6 +56,8 @@ data class TaskDto(
     val status: TaskStatusDto = TaskStatusDto.TODO,
     /** v0.4. Null when missing or unknown to this app version. */
     val category: TaskCategoryDto? = null,
+    /** v0.5: 15–1440, null when not estimated. */
+    @SerialName("estimated_minutes") val estimatedMinutes: Int? = null,
     @SerialName("created_at") val createdAt: String,
     @SerialName("updated_at") val updatedAt: String,
 )
@@ -73,6 +75,8 @@ data class TaskCreateRequest(
     val priority: TaskPriorityDto = TaskPriorityDto.MEDIUM,
     /** v0.4: omitted when unknown; the backend then uses `other`. */
     val category: TaskCategoryDto? = null,
+    /** v0.5: omitted when not estimated. Not part of a confirmed proposal (the confirm endpoint doesn't take it). */
+    @SerialName("estimated_minutes") val estimatedMinutes: Int? = null,
 )
 
 /**
@@ -90,4 +94,6 @@ data class TaskUpdateRequest(
     val priority: TaskPriorityDto? = null,
     val status: TaskStatusDto? = null,
     val category: TaskCategoryDto? = null,
+    /** v0.5. To clear it, send an explicit null through `patchBody`. */
+    @SerialName("estimated_minutes") val estimatedMinutes: Int? = null,
 )

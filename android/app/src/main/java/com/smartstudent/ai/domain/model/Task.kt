@@ -21,6 +21,8 @@ data class Task(
     val dueDateOnly: Boolean = false,
     /** Contract v0.4. Null when unknown (e.g. a backend that doesn't send it yet). */
     val category: TaskCategory? = null,
+    /** Contract v0.5: how long the student expects it to take. Null when not estimated. */
+    val estimatedMinutes: Int? = null,
 )
 
 enum class TaskPriority { LOW, MEDIUM, HIGH }
@@ -56,6 +58,11 @@ data class TaskDraft(
      * a save. Null means "don't send", and the backend keeps its value (or uses `other` on create).
      */
     val category: TaskCategory? = null,
+    /**
+     * Contract v0.5: minutes the student expects the task to take (15–1440). Null means not estimated,
+     * and the study planner then guesses from the priority. Unlike [category], null is sent: it clears the value.
+     */
+    val estimatedMinutes: Int? = null,
 ) {
     val dueAt: LocalDateTime? get() = dueDate?.atTime(dueTime ?: DATE_ONLY_DUE_TIME)
     val dueDateOnly: Boolean get() = dueDate != null && dueTime == null
@@ -72,4 +79,5 @@ fun Task.toDraft(): TaskDraft = TaskDraft(
     dueTime = if (dueAt == null || dueDateOnly) null else dueAt.toLocalTime(),
     priority = priority,
     category = category,
+    estimatedMinutes = estimatedMinutes,
 )

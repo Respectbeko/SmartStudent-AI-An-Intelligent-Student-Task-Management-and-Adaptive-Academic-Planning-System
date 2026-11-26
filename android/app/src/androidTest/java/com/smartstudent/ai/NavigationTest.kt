@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -72,6 +73,27 @@ class NavigationTest {
         rule.waitUntilAtLeastOneExists(hasText(string(R.string.tasks_title)), timeoutMillis = 5_000)
         rule.onNode(hasScrollAction()).performScrollToNode(hasText("Write the sprint report"))
         rule.onNodeWithText("Write the sprint report").assertIsDisplayed()
+    }
+
+    @Test
+    fun estimateIsSavedAndShownOnTheDetailScreen() {
+        val ninetyMinutes = rule.activity.getString(R.string.plan_hours_minutes, 1, 30)
+        rule.onNodeWithText(string(R.string.nav_tasks)).performClick()
+        rule.onNodeWithContentDescription(string(R.string.tasks_add)).performClick()
+
+        rule.onNodeWithText(string(R.string.task_field_title)).performTextInput("Estimated lab report")
+        val estimateField = hasSetTextAction() and hasText(string(R.string.task_field_estimate))
+        rule.onNode(estimateField).performScrollTo().performTextInput("90")
+        rule.onNodeWithText(ninetyMinutes).assertIsDisplayed()
+        rule.onNodeWithText(string(R.string.action_save)).performClick()
+
+        rule.waitUntilAtLeastOneExists(hasText(string(R.string.tasks_title)), timeoutMillis = 5_000)
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Estimated lab report"))
+        rule.onNodeWithText("Estimated lab report").performClick()
+        // The detail screen loads the task first; the status row exists only once it's shown.
+        rule.waitUntilAtLeastOneExists(hasText(string(R.string.task_detail_status)), timeoutMillis = 5_000)
+        rule.onNodeWithText(string(R.string.task_detail_estimate)).assertIsDisplayed()
+        rule.onNodeWithText(ninetyMinutes).assertIsDisplayed()
     }
 
     @Test

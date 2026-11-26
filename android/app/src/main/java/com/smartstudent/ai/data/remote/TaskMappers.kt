@@ -79,6 +79,7 @@ fun TaskDto.toDomain(zone: ZoneId = ZoneId.systemDefault()): Task {
         status = status.toDomain(),
         dueDateOnly = deadline != null && dueDateOnly,
         category = category?.toDomain(),
+        estimatedMinutes = estimatedMinutes,
     )
 }
 
@@ -136,9 +137,13 @@ fun TaskDraft.toCreateRequest(zone: ZoneId = ZoneId.systemDefault()): TaskCreate
     dueDate = if (dueDateOnly) dueDate?.toString() else null,
     priority = priority.toDto(),
     category = category?.toDto(),
+    estimatedMinutes = estimatedMinutes,
 )
 
-/** The create fields plus the proposal id. `ContractJsonTest` checks the two field lists stay the same. */
+/**
+ * The create fields plus the proposal id, without `estimated_minutes`: the confirm endpoint doesn't take it
+ * (contract v0.5), so an estimate can be added after the task is saved. `ContractJsonTest` checks the field lists.
+ */
 fun ConfirmedProposal.toDto(zone: ZoneId = ZoneId.systemDefault()): ConfirmedProposalDto = draft.toCreateRequest(zone).let {
     ConfirmedProposalDto(
         proposalId = proposalId,
@@ -161,6 +166,9 @@ enum class ClearableTaskField(val wireName: String) {
 
     /** v0.4: cleared whenever the deadline isn't date-only, so no stale day stays behind. */
     DUE_DATE("due_date"),
+
+    /** v0.5: cleared when the student removes the estimate. */
+    ESTIMATED_MINUTES("estimated_minutes"),
 }
 
 /**
@@ -176,8 +184,8 @@ fun patchBody(
 private fun JsonObject.withNulls(cleared: Set<ClearableTaskField>) = JsonObject(this + cleared.associate { it.wireName to JsonNull })
 
 /**
- * The PATCH body that sets every editable field to this draft's value. A blank description or course
- * and a missing deadline are sent as `null`, so the backend clears them.
+ * The PATCH body that sets every editable field to this draft's value. A blank description or course,
+ * a missing deadline and a missing estimate are sent as `null`, so the backend clears them.
  */
 fun TaskDraft.toPatchBody(zone: ZoneId = ZoneId.systemDefault(), json: Json = NetworkModule.json): JsonObject {
     // A full update carries exactly the create fields, so it's built from the create body rather than a copy of it.
@@ -188,6 +196,7 @@ fun TaskDraft.toPatchBody(zone: ZoneId = ZoneId.systemDefault(), json: Json = Ne
             if (values.course == null) add(ClearableTaskField.COURSE)
             if (values.dueAt == null) add(ClearableTaskField.DUE_AT)
             if (values.dueDate == null) add(ClearableTaskField.DUE_DATE)
+            if (values.estimatedMinutes == null) add(ClearableTaskField.ESTIMATED_MINUTES)
         },
     )
 }

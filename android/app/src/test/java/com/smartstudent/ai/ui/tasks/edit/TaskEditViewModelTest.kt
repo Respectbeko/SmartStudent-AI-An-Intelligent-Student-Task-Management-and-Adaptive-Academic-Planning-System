@@ -258,4 +258,56 @@ class TaskEditViewModelTest {
         assertEquals(tasks[1].toDraft(), restored.draft)
         assertFalse(restored.hasUnsavedChanges)
     }
+
+    @Test
+    fun `the estimate is saved with the task`() = runTest {
+        var saved: TaskDraft? = null
+        val viewModel = TaskEditViewModel(null, StubTaskRepository(create = { saved = it; tasks[0] }))
+
+        viewModel.onTitleChange("Essay")
+        viewModel.onEstimatedMinutesChange("90")
+        viewModel.save()
+
+        assertEquals(90, saved?.estimatedMinutes)
+    }
+
+    @Test
+    fun `a too-small estimate shows its error only after a save attempt, a too-big one at once`() {
+        val viewModel = TaskEditViewModel(null, StubTaskRepository()) // create() would throw
+        viewModel.onTitleChange("Essay")
+
+        viewModel.onEstimatedMinutesChange("9")
+        assertFalse(viewModel.uiState.value.errors.estimateOutOfRange)
+        viewModel.save()
+        assertTrue(viewModel.uiState.value.errors.estimateOutOfRange)
+        assertFalse(viewModel.uiState.value.saved)
+
+        val fresh = TaskEditViewModel(null, StubTaskRepository())
+        fresh.onEstimatedMinutesChange("1500")
+        assertTrue(fresh.uiState.value.errors.estimateOutOfRange)
+    }
+
+    @Test
+    fun `editing loads the estimate, and emptying the field removes it`() = runTest {
+        val estimated = tasks[1].copy(estimatedMinutes = 120)
+        var saved: TaskDraft? = TaskDraft(title = "not saved")
+        val viewModel = TaskEditViewModel("2", StubTaskRepository(get = { estimated }, update = { _, draft -> saved = draft; estimated }))
+
+        assertEquals(120, viewModel.uiState.value.draft.estimatedMinutes)
+        viewModel.onEstimatedMinutesChange("")
+        viewModel.save()
+
+        assertNull(saved?.estimatedMinutes)
+    }
+
+    @Test
+    fun `the estimate survives process death`() {
+        val savedState = SavedStateHandle()
+        TaskEditViewModel(null, StubTaskRepository(), savedState).apply {
+            onTitleChange("Essay")
+            onEstimatedMinutesChange("45")
+        }
+
+        assertEquals(45, TaskEditViewModel(null, StubTaskRepository(), savedState).uiState.value.draft.estimatedMinutes)
+    }
 }
