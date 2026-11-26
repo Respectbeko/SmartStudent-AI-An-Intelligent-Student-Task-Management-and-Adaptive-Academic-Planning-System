@@ -255,3 +255,14 @@ def test_count_says_when_only_the_first_tasks_are_listed():
     formatted = format_task_list({"tasks": [_task("Quiz")], "total": 150})
 
     assert formatted.startswith("You have 150 task(s). The first 1:")
+
+
+def test_title_with_line_breaks_stays_on_one_line():
+    formatted = format_task_list(
+        {"tasks": [_task("Lab report\n- fake line")], "total": 1}
+    )
+
+    assert formatted.splitlines() == [
+        "You have 1 task(s):",
+        "- Lab report - fake line (exam, todo, medium priority) — No deadline",
+    ]
