@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">SmartStudent AI</string>
 
     <string name="nav_dashboard">Dashboard</string>
@@ -111,7 +111,8 @@
     <string name="task_field_estimate">Estimated time (optional)</string>
     <string name="task_estimate_suffix">min</string>
     <string name="task_estimate_hint">Helps the study planner. Without it, the planner guesses from the priority.</string>
-    <string name="task_error_estimate_range">Enter %1$d to %2$d minutes</string>
+    <!-- Always a range of at least 15 minutes, so "minutes" is always plural. -->
+    <string name="task_error_estimate_range" tools:ignore="PluralsCandidate">Enter %1$d to %2$d minutes</string>
     <string name="task_error_title_required">Enter a title</string>
     <plurals name="task_error_too_long">
         <item quantity="one">Use at most %1$d character</item>
