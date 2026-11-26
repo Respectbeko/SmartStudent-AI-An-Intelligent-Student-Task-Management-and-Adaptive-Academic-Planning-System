@@ -1,4 +1,8 @@
+
 from datetime import date
+
+import pytest
+from pydantic import ValidationError
 
 from app.schemas.task import AcademicTask, TaskExtraction
 
@@ -18,6 +22,7 @@ def test_task_schema():
 def test_task_without_deadline():
     task = AcademicTask(
         title="Networking Exam Preparation",
+        deadline=None,
         category="Exam",
     )
 
@@ -37,13 +42,30 @@ def test_task_extraction():
 
     assert len(extraction.tasks) == 1
 
-import pytest
-from pydantic import ValidationError
-
 
 def test_invalid_task_category():
     with pytest.raises(ValidationError):
         AcademicTask(
             title="Database Homework",
-            category="Homework"
+            deadline=None,
+            category="Homework",
         )
+
+
+def test_empty_task_title():
+    with pytest.raises(ValidationError):
+        AcademicTask(
+            title="   ",
+            deadline=None,
+            category="Assignment",
+        )
+
+
+def test_task_title_whitespace_is_trimmed():
+    task = AcademicTask(
+        title="  Database Assignment  ",
+        deadline=None,
+        category="Assignment",
+    )
+
+    assert task.title == "Database Assignment"

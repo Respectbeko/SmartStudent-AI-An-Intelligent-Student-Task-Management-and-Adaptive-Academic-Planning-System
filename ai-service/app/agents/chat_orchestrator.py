@@ -1,0 +1,456 @@
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+
+from app.chat_history import prepare_history
+from app.errors import MCPUnavailableError
+from app.mcp.client import list_student_tasks, validate_task_list
+
+
+@dataclass
+class ChatIntents:
+    retrieve_tasks: bool = False
+    extract_tasks: bool = False
+
+
+# Requests about tasks that already exist. These are answered from MCP, not
+# by asking the model to extract new tasks.
+TASK_QUERY_PHRASES = (
+    "my tasks",
+    "what tasks",
+    "list tasks",
+    "show tasks",
+    "unfinished tasks",
+    "pending tasks",
+    "upcoming deadlines",
+    "what is due",
+    "what's due",
+    "what do i have",
+    "what other tasks do i have",
+    "my assignments",
+    "my exams",
+)
+
+# Deliverables a student actually has to produce, prepare for, or sit. Only
+# these count as a task. Academic context — a subject, a professor, lectures,
+# studying, a general interest — is deliberately absent from this set: naming
+# it is not a request to extract a task.
+TASK_NOUNS = frozenset(
+    {
+        "assignment",
+        "assignments",
+        "exam",
+        "exams",
+        "examination",
+        "midterm",
+        "midterms",
+        "final",
+        "finals",
+        "quiz",
+        "quizzes",
+        "project",
+        "projects",
+        "presentation",
+        "presentations",
+        "homework",
+        "essay",
+        "essays",
+        "report",
+        "reports",
+        "lab",
+        "labs",
+        "laboratory",
+        "thesis",
+        "coursework",
+        "submission",
+        "paper",
+        "papers",
+        "reading",
+        "note",
+        "notes",
+    }
+)
+
+# Work the student still has to do, rather than work already finished.
+WORK_VERBS = frozenset(
+    {
+        "finish",
+        "submit",
+        "write",
+        "complete",
+        "prepare",
+        "start",
+        "begin",
+        "review",
+        "revise",
+        "work",
+        "do",
+        "hand",
+        "plan",
+        "study",
+    }
+)
+
+# When the work is anchored, for example "next week" or "due Friday".
+TIME_MARKERS = frozenset(
+    {
+        "today",
+        "tomorrow",
+        "tonight",
+        "week",
+        "weekend",
+        "month",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "due",
+        "deadline",
+        "urgent",
+        "upcoming",
+        "soon",
+        "later",
+    }
+)
+
+# "I have an exam", "I need to finish it": the student owns outstanding work.
+OWNERSHIP_SIGNALS = frozenset(
+    {
+        "have",
+        "has",
+        "got",
+        "need",
+        "needs",
+        "must",
+    }
+)
+
+# Work still open even though it is not finished yet.
+OUTSTANDING_MARKERS = frozenset(
+    {
+        "yet",
+        "still",
+        "left",
+    }
+)
+
+# Statements about work that is already done describe the past, not a task.
+# Only past-tense verbs: a bare past time word such as "yesterday" is not
+# enough, because "I have a report due yesterday" is still outstanding work.
+COMPLETED_WORK_MARKERS = frozenset(
+    {
+        "finished",
+        "done",
+        "completed",
+        "submitted",
+        "handed",
+        "turned",
+        "graded",
+        "attended",
+        "passed",
+        "took",
+        "wrote",
+        "written",
+        "sent",
+    }
+)
+
+# A question about existing work ("When is my exam?") is not a new task.
+QUESTION_STARTERS = frozenset(
+    {
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "why",
+        "how",
+        "do",
+        "does",
+        "did",
+        "is",
+        "are",
+        "was",
+        "were",
+        "can",
+        "could",
+        "should",
+        "would",
+        "will",
+        "have",
+        "has",
+        "am",
+    }
+)
+
+# A question that explicitly asks to add/remember something is still a task
+# request, for example "Can you add my exam to the list?".
+CREATION_CUES = (
+    "add",
+    "create",
+    "remind",
+    "remember",
+    "don't forget",
+    "do not forget",
+    "put on my list",
+    "schedule",
+)
+
+# A follow-up such as "the second one is due Friday" only makes sense with
+# earlier academic context; the history check below supplies that context.
+FOLLOW_UP_CUES = (
+    "the first one",
+    "the second one",
+    "the third one",
+    "that one",
+    "this one",
+    "the same",
+    "another one",
+    "also due",
+    "it's due",
+    "it is due",
+    "its due",
+)
+
+CLAUSE_SPLITTER = re.compile(
+    r"(?<=[.!?])\s+|\s*,\s*|\s+(?:and|but|also|then|while|whereas)\s+",
+    re.IGNORECASE,
+)
+
+
+def _normalise(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _clauses(text: str) -> list[str]:
+    return [
+        clause.strip()
+        for clause in CLAUSE_SPLITTER.split(text)
+        if clause.strip()
+    ]
+
+
+def _without_task_query_phrases(text: str) -> str:
+    """Remove retrieval wording so its nouns do not look like a new task."""
+
+    for phrase in sorted(TASK_QUERY_PHRASES, key=len, reverse=True):
+        text = text.replace(phrase, " ")
+
+    return text
+
+
+def _contains_word(text: str, word: str) -> bool:
+    return re.search(rf"\b{re.escape(word)}\b", text) is not None
+
+
+def _contains_any_word(text: str, words) -> bool:
+    return any(
+        _contains_word(text, word)
+        for word in words
+    )
+
+
+def _contains_phrase(text: str, phrase: str) -> bool:
+    if " " in phrase:
+        return phrase in text
+
+    return _contains_word(text, phrase)
+
+
+def _contains_task_noun(text: str) -> bool:
+    """Whether the text names a deliverable, not just academic context."""
+
+    return _contains_any_word(text, TASK_NOUNS)
+
+
+def _has_creation_cue(text: str) -> bool:
+    return any(
+        _contains_phrase(text, cue)
+        for cue in CREATION_CUES
+    )
+
+
+def _has_work_signal(text: str) -> bool:
+    """Something the student still has to do, or when it has to be done by."""
+
+    return (
+        _contains_any_word(text, WORK_VERBS)
+        or _contains_any_word(text, TIME_MARKERS)
+        or _contains_any_word(text, OWNERSHIP_SIGNALS)
+        or _contains_any_word(text, OUTSTANDING_MARKERS)
+    )
+
+
+def _has_completed_work(text: str) -> bool:
+    """Work described as already done: past tense, not a new task."""
+
+    if "n't" in text or " not " in text or " yet" in text:
+        return False
+
+    return _contains_any_word(text, COMPLETED_WORK_MARKERS)
+
+
+def _is_question(clause: str) -> bool:
+    clause = clause.strip()
+
+    if clause.endswith("?"):
+        return True
+
+    first_word = re.match(r"[a-z']+", clause)
+
+    return bool(
+        first_word and first_word.group(0) in QUESTION_STARTERS
+    )
+
+
+def _clause_describes_task(clause: str) -> bool:
+    """Whether a clause asks for a new task proposal.
+
+    True for a deliverable the student still has to do, and for an explicit
+    "add this" request. False for academic context, work already finished,
+    and questions about tasks that already exist.
+    """
+
+    clause = _without_task_query_phrases(_normalise(clause))
+
+    # "Can you add my exam to the list?" — explicit, even though a question.
+    if _contains_task_noun(clause) and _has_creation_cue(clause):
+        return True
+
+    if _is_question(clause):
+        return False
+
+    if _has_completed_work(clause):
+        return False
+
+    return _contains_task_noun(clause) and _has_work_signal(clause)
+
+
+def _history_names_a_deliverable(history) -> bool:
+    """Whether an earlier user turn named a deliverable.
+
+    Only user turns are considered: an assistant task list mentions task
+    titles too, but it is not evidence that the current message adds a task.
+    Only a deliverable counts, so academic context such as "I study computer
+    science" must not make a follow-up such as "the second one is due Friday"
+    trigger extraction.
+    """
+
+    for message in prepare_history(history):
+        if message["role"] != "user":
+            continue
+
+        text = _without_task_query_phrases(
+            _normalise(message["content"])
+        )
+
+        if _contains_task_noun(text):
+            return True
+
+    return False
+
+
+def detect_chat_intents(message: str, history=None) -> ChatIntents:
+    """Detect whether a chat message asks for tasks or describes a new one."""
+
+    text = _normalise(message)
+
+    retrieve_tasks = any(
+        phrase in text for phrase in TASK_QUERY_PHRASES
+    )
+
+    extract_tasks = any(
+        _clause_describes_task(clause)
+        for clause in _clauses(text)
+    )
+
+    if not extract_tasks and history:
+        # Only a statement, not a question, can extend an earlier task.
+        follow_up = any(
+            not _is_question(clause)
+            and any(cue in clause for cue in FOLLOW_UP_CUES)
+            for clause in _clauses(text)
+        )
+
+        if follow_up:
+            extract_tasks = _history_names_a_deliverable(history)
+
+    return ChatIntents(
+        retrieve_tasks=retrieve_tasks,
+        extract_tasks=extract_tasks,
+    )
+
+
+async def retrieve_tasks_if_needed(
+    message: str,
+    student_id: str,
+    timezone: str = "UTC",
+    history=None,
+    intents: ChatIntents | None = None,
+) -> dict:
+    """Retrieve existing tasks only when the message requests them."""
+
+    intents = intents or detect_chat_intents(message, history=history)
+
+    if not intents.retrieve_tasks:
+        return {}
+
+    return await list_student_tasks(
+        student_id=student_id,
+        timezone=timezone,
+    )
+
+
+def format_task_list(tasks_data: dict) -> str:
+    """Format retrieved tasks into a readable chat response.
+
+    The response is validated first, so an unreadable MCP answer raises
+    instead of being shown as "you have no tasks".
+    """
+
+    tasks_data = validate_task_list(tasks_data)
+
+    tasks = tasks_data["tasks"]
+    total = tasks_data["total"]
+
+    if not tasks:
+        return "You currently have no tasks."
+
+    lines = [f"You have {total} task(s):"]
+
+    for task in tasks:
+        title = task.get("title", "Untitled task")
+        category = task.get("category", "Other")
+        status = task.get("status", "unknown")
+        priority = task.get("priority", "medium")
+
+        line = (
+            f"- {title} ({category}, {status}, "
+            f"{priority} priority)"
+        )
+
+        try:
+            if task.get("due_date_only") and task.get("due_date"):
+                due_date = date.fromisoformat(task["due_date"])
+                line += f" — Due {due_date.strftime('%b %d, %Y')}"
+
+            elif task.get("due_at"):
+                due_at = datetime.fromisoformat(
+                    task["due_at"].replace("Z", "+00:00")
+                )
+                line += f" — Due {due_at.strftime('%b %d, %Y %H:%M UTC')}"
+
+            else:
+                line += " — No deadline"
+        except (AttributeError, TypeError, ValueError) as error:
+            # A malformed deadline is a bad upstream answer, not "no tasks".
+            raise MCPUnavailableError() from error
+
+        lines.append(line)
+
+    return "\n".join(lines)

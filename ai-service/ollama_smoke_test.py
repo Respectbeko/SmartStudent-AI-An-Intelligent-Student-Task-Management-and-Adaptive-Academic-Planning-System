@@ -1,16 +1,17 @@
 
-import os
-from dotenv import load_dotenv
 from ollama import Client
 
-# Load configuration
-load_dotenv("ai-service/.env")
-
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL")
+from app.config import (
+    OLLAMA_BASE_URL,
+    OLLAMA_MODEL,
+    OLLAMA_TIMEOUT_SECONDS,
+)
 
 # Connect to Ollama
-client = Client(host=OLLAMA_BASE_URL)
+client = Client(
+    host=OLLAMA_BASE_URL,
+    timeout=OLLAMA_TIMEOUT_SECONDS,
+)
 
 # Send a test prompt
 response = client.chat(

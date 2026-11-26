@@ -4,44 +4,42 @@
 
 The objective of this evaluation is to select a suitable Large Language Model (LLM) for the SmartStudent AI project.
 
-The selected model should be capable of understanding natural-language student requests, extracting academic tasks, identifying deadlines, and producing structured outputs that can be processed by the Python backend.
+The selected model must understand natural-language student requests, extract academic tasks and deadlines, handle follow-up conversation context, and produce structured JSON outputs validated by Pydantic in the Python AI service (`ai-service/`).
 
-Since the application is intended to run on relatively limited hardware, lightweight models that support local execution are preferred.
+Because the system runs locally on modest student/developer hardware without relying on hosted LLM APIs, lightweight models (~3B parameters) that fit comfortably within 4 GB VRAM and 8 GB system RAM are required.
 
 ## 2. Candidate Models
 
 Three models were initially considered:
 
-| Model | Approximate Size | Main Considerations |
-|---|---:|---|
-| Qwen 2.5 3B | 3 billion parameters | Lightweight, suitable for structured text tasks |
-| Llama 3.2 3B | 3 billion parameters | Lightweight alternative with good general language capabilities |
-| Gemma 3 4B | 4 billion parameters | More demanding hardware requirements; also supports image input |
+| Model | Ollama Tag | Approximate Size | Main Considerations |
+|---|---|---:|---|
+| Qwen 2.5 3B | `qwen2.5:3b` | ~1.9 GB | Lightweight, strong structured JSON/schema adherence |
+| Llama 3.2 3B | `llama3.2:3b` | ~2.0 GB | Lightweight alternative with strong general dialogue capability |
+| Gemma 3 4B | `gemma3:4b` | >3 GB | Higher VRAM/RAM footprint; excluded to preserve headroom |
 
-Gemma 3 4B was excluded from practical testing because of its comparatively higher hardware requirements.
+Gemma 3 4B was excluded from practical testing because of its higher memory footprint on 4 GB VRAM hardware.
 
 ## 3. Testing Environment
 
-The initial evaluation was performed using:
+The evaluation and subsequent Sprint 2 validation were performed using:
 
-- Operating System: Windows
-- Programming Language: Python 3.12
-- Local LLM Runtime: Ollama
-- Python Integration: Ollama Python library
-- Data Validation: Pydantic
-- Selected Hardware Consideration: NVIDIA GTX 1650 with 4 GB VRAM and 8 GB system RAM
-
-The models were downloaded and executed locally using Ollama.
+- **Operating System:** Windows (PowerShell)
+- **Programming Language:** Python 3.12.10
+- **Local LLM Runtime:** Ollama (`OLLAMA_BASE_URL=http://localhost:11434`)
+- **Python Integration:** `ollama` Python client with explicit timeout (`OLLAMA_TIMEOUT_SECONDS=60`)
+- **Schema & Output Validation:** Pydantic (`TaskExtraction` in Sprint 1; `TaskProposal` / `ProposalResponse` in Sprint 2)
+- **Target Hardware:** NVIDIA GTX 1650 (4 GB VRAM) and 8 GB system RAM (with ~16 GB RAM / 6 GB VRAM expected for the final demo machine)
 
 ## 4. Evaluation Criteria
 
 The models were evaluated based on the following criteria:
 
 1. **Task Extraction:** Can the model identify academic tasks from natural-language input?
-2. **Deadline Extraction:** Can it correctly identify explicitly stated deadlines?
+2. **Deadline Extraction:** Can it correctly identify explicitly stated deadlines and resolve relative dates from timezone/UTC context?
 3. **Missing Information Handling:** Does it avoid inventing deadlines when none are provided?
-4. **Structured Output:** Can it produce output suitable for validation and processing by the application?
-5. **Hardware Suitability:** Can it run locally within the available hardware constraints?
+4. **Structured Output:** Can it consistently emit JSON matching Pydantic schemas via Ollama's structured `format` parameter?
+5. **Hardware Suitability:** Can it run locally within 4 GB VRAM / 8 GB RAM constraints?
 
 ## 5. Practical Test Results
 
@@ -53,8 +51,8 @@ Input:
 
 Results:
 
-- Qwen 2.5 3B: Successfully extracted both tasks and their deadlines through the Python implementation.
-- Llama 3.2 3B: Successfully identified both tasks and their deadlines through an interactive Ollama test.
+- **Qwen 2.5 3B (`qwen2.5:3b`):** Successfully extracted both tasks and their deadlines through the Python structured-output implementation.
+- **Llama 3.2 3B (`llama3.2:3b`):** Successfully identified both tasks and their deadlines through an interactive Ollama test.
 
 ### Test 2: Missing Deadline Handling
 
@@ -64,53 +62,41 @@ Input:
 
 Expected result:
 
-- Task: Database Exam Preparation
-- Deadline: null
+- **Task:** Database Exam Preparation
+- **Deadline:** `null`
 
 Results:
 
-- Qwen 2.5 3B: Initially generated an incorrect deadline. After strengthening the system prompt with explicit deadline rules, it successfully returned a task without an invented deadline.
-- Llama 3.2 3B: Avoided inventing a deadline but failed to recognize that preparing for the database exam was itself a task.
+- **Qwen 2.5 3B (`qwen2.5:3b`):** Initially generated an incorrect deadline. After strengthening the system prompt with explicit deadline rules, it reliably returned a task without an invented deadline.
+- **Llama 3.2 3B (`llama3.2:3b`):** Avoided inventing a deadline but failed to recognize that preparing for the database exam was itself a task.
 
 ### 5.1 Summary of Initial Results
 
-| Evaluation | Qwen 2.5 3B | Llama 3.2 3B |
+| Evaluation | Qwen 2.5 3B (`qwen2.5:3b`) | Llama 3.2 3B (`llama3.2:3b`) |
 |---|---|---|
 | Multiple task extraction | Passed | Passed |
 | Explicit deadline extraction | Passed | Passed |
 | Recognizing tasks without deadlines | Passed after prompt improvement | Failed |
 | Avoiding invented deadlines | Passed after prompt improvement | Avoided inventing, but missed the task |
 
-Note: The tests were not yet performed under completely identical conditions. Qwen was tested through the Python structured-output implementation, while Llama was initially tested interactively through Ollama. A controlled benchmark using identical prompts and output formats is recommended for further evaluation.
+Note: Initial Sprint 1 tests were not performed under identical harnesses (Qwen was tested through the Python structured-output implementation, while Llama was initially tested interactively).
 
-## 6. Selected Model
+## 6. Selected Model & Sprint 2 Confirmation
 
-**Provisional Selection: Qwen 2.5 3B**
+**Active Default Selection: Qwen 2.5 3B (`OLLAMA_MODEL=qwen2.5:3b`)**
 
-Qwen 2.5 3B was selected provisionally because it performed better in the initial task-extraction tests, particularly when handling tasks without explicitly stated deadlines.
-
-Another important advantage is its successful integration with the project's Python environment using Ollama and Pydantic.
-
-Llama 3.2 3B will remain an alternative model in case further testing reveals issues with Qwen.
-
-Gemma 3 4B was not selected for practical testing because of its comparatively higher hardware requirements.
+- **Sprint 1 Provisional Choice:** `qwen2.5:3b` was selected provisionally for superior handling of tasks without deadlines and reliable structured JSON generation with Ollama and Pydantic.
+- **Sprint 2 Confirmation:** `qwen2.5:3b` is now configured as the default model in `app/config.py` and `.env.example`, and has been validated across the Sprint 2 `TaskProposal` / `ProposalResponse` extraction pipeline (including timezone-aware relative deadline resolution, priority defaults, bounded conversation history follow-ups, and 18 live Ollama extraction tests in `tests/test_task_extraction.py`).
+- **Fallback Option:** `llama3.2:3b` remains installed locally and configurable via the `OLLAMA_MODEL` environment variable if needed.
 
 ## 7. Limitations and Future Improvements
 
-The current evaluation is preliminary and does not establish that Qwen is universally better than the alternatives.
-
-Further evaluation should include:
-
-- Testing all candidate models with identical prompts and structured-output requirements.
-- Measuring response time and resource consumption.
-- Testing multiple tasks, ambiguous dates, and missing information.
-- Testing multilingual student input.
-- Evaluating document-based task extraction from PDF, DOCX, and XLSX files.
-
-The selected model may be changed if future testing identifies a more suitable alternative.
+- **Hardware Headroom in Sprints 3–5:** When adding Study Planning (Sprint 3) and RAG document intelligence with local embeddings such as `nomic-embed-text` (Sprint 4), memory usage must be monitored so `qwen2.5:3b` and the embedding model do not exceed 8 GB system RAM / 4 GB VRAM.
+- **Future Evaluation Needs:**
+  - Benchmark latency and memory usage under multi-turn conversation history and multi-task prompts.
+  - Evaluate study-plan generation quality (Sprint 3) and document-grounded citation QA (Sprint 4) on `qwen2.5:3b`.
+  - Test multilingual student input if required.
 
 ## 8. Conclusion
 
-Qwen 2.5 3B is the provisional LLM selection for SmartStudent AI.
-
-It will serve as the initial model for developing the AI service and task extraction functionality. Its suitability will continue to be evaluated as the system's requirements and capabilities expand.
+`qwen2.5:3b` is confirmed as the active local LLM for `ai-service` in Sprint 2. It satisfies the project's structured-output requirements for academic task proposals while staying within local hardware limits, while `OLLAMA_MODEL` remains environment-configurable for future sprints.
