@@ -147,3 +147,63 @@ def test_reply_timeout_is_limited_by_the_remaining_budget(calls, monkeypatch):
 
     assert 25.0 < seen["timeout"] <= 30.0
     assert seen["timezone_name"] == "Europe/Istanbul"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Delete my physics exam task please",
+        "Can you remove the essay?",
+        "mark my essay as done",
+        "Change the deadline of my report to Friday",
+        "move my exam to Friday",
+        "please update the priority of my project",
+        "cancel my presentation",
+        "Mark it as done",
+    ],
+)
+def test_change_request_gets_the_app_hint_and_no_new_task(calls, message):
+    response = _post(message)
+
+    assert response.status_code == 200
+    assert response.json()["content"] == main.CHANGE_TASKS_REPLY
+    assert response.json()["proposals"] == []
+    # Neither a new proposal ("move my exam to Friday") nor a model reply.
+    assert calls == {"extract": 0, "retrieve": 0, "reply": 0}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "How do I remove duplicates in SQL?",
+        "I finished my essay",
+        "Explain how to change a variable in Python",
+        "I have to delete old files for my lab",
+        "How do I move a file in Linux?",
+        "What happens if I cancel a process in the OS?",
+    ],
+)
+def test_not_a_change_request(calls, message):
+    response = _post(message)
+
+    assert response.json()["content"] != main.CHANGE_TASKS_REPLY
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["I need to finish my report by Friday", "I have to complete my lab report tomorrow"],
+)
+def test_work_to_do_is_still_a_new_task(calls, message):
+    response = _post(message)
+
+    assert response.json()["content"] != main.CHANGE_TASKS_REPLY
+    assert calls["extract"] == 1
+
+
+def test_list_and_change_in_one_message(calls):
+    response = _post("What are my tasks? Also delete my physics exam")
+
+    content = response.json()["content"]
+    assert content.startswith("You currently have no tasks.")
+    assert content.endswith(main.CHANGE_TASKS_REPLY)
+    assert calls == {"extract": 0, "retrieve": 1, "reply": 0}

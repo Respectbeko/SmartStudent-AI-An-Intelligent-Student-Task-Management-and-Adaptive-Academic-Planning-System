@@ -32,7 +32,7 @@ Agents do not communicate directly with one another or access the backend databa
 
 **Responsibilities:**
 - Identify clearly stated academic deliverables in student messages.
-- Resolve relative dates (e.g., "tomorrow", "next Friday") using the student's IANA timezone and current UTC timestamp.
+- Copy the student's own deadline words (e.g., "tomorrow", "next Friday", "December 5 at 23:00"); `app/agents/deadline_words.py` turns them into a date or an exact time in the student's IANA timezone, because qwen2.5:3b gets date arithmetic wrong. Words that are not in the message are ignored, so a deadline is never invented; unreadable ones leave the deadline empty with a warning. Priority comes only from explicit wording ("urgent", "not urgent").
 - Extract concise titles, descriptions, courses, categories, priorities (`low`, `medium`, `high`), and deadlines (`due_date` for date-only deadlines with `due_date_only=True`, or timezone-aware ISO-8601 `due_at` for timed deadlines).
 - Validate outputs against Pydantic `TaskProposal` and `ProposalResponse` schemas.
 - Return an empty `proposals` list when no identifiable academic task is present.
@@ -94,6 +94,7 @@ In Sprint 2, `app/agents/chat_orchestrator.py` uses deterministic, clause-level 
 - **Task Proposal Extraction (`extract_tasks`):** Triggered only when a non-question clause names an actual deliverable (`TASK_NOUNS`) paired with an action/time/ownership signal (`WORK_VERBS`, `TIME_MARKERS`, `OWNERSHIP_SIGNALS`, `OUTSTANDING_MARKERS`), or an explicit creation cue (*"Can you add my exam to the list?"*), while filtering out past-tense completed work (*"I finished my assignment"*).
 - **Follow-Up Detection:** Statements with follow-up references (*"The second one is due Friday"*) trigger extraction only if a prior **user** turn in the bounded history named an actual deliverable, preventing false positives from passive context (*"I study computer science"*).
 - **Combined Intents:** A single message containing both a new task statement and a retrieval question (e.g., *"I have an exam next week. What other tasks do I have?"*) executes both retrieval and extraction.
+- **Change / Delete Requests (`change_tasks`):** *"Delete my physics exam"*, *"move my exam to Friday"*, *"mark the essay as done"* get a fixed reply saying the student does this in the Tasks tab (edit, mark as done, delete). The AI has no tools that change tasks, so it never offers to; such a message is also never proposed as a new task.
 - **General / Unmatched Messages:** Greetings, study questions and other messages without a task skip MCP and get a generated plain-text reply (`app/agents/chat_reply.py`), as do messages where extraction found no task. Task lists and found proposals keep exact template replies built from the backend's data.
 
 ### 4.2 Conversation History Scope (Sprint 2)

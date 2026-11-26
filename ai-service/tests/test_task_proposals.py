@@ -169,7 +169,7 @@ def test_extract_task_proposals_invalid_response(monkeypatch):
     monkeypatch.setattr(task_extraction, "Client", FakeClient)
 
     result = task_extraction.extract_task_proposals(
-        student_text="I have a Database Project.",
+        student_text="I have a Database Project. It is high priority.",
         timezone_name="Europe/Istanbul",
         current_time_utc="2026-11-25T09:00:00Z",
     )
@@ -311,11 +311,47 @@ def test_enum_spellings_are_normalised(monkeypatch):
 
     result = _extract()
 
+    # Categories are normalised; the priority comes only from the student's
+    # words ("I have some tasks." says nothing), never from the model.
     assert [(p.category, p.priority) for p in result.proposals] == [
-        ("Exam", "high"),
-        ("Assignment", None),
+        ("Exam", "medium"),
+        ("Assignment", "medium"),
     ]
     assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("I have a physics exam, also the history essay is not urgent",
+         {"Physics Exam": "medium", "History Essay": "low"}),
+        ("Database project due Friday. It is high priority.",
+         {"Physics Exam": "medium", "Database Project": "high"}),
+        ("My OS exam is urgent but the history essay can wait",
+         {"OS Exam": "high", "History Essay": "low"}),
+        ("I have an exam tomorrow and an assignment due next week.",
+         {"Exam": "medium", "Assignment": "medium"}),
+    ],
+)
+def test_priority_comes_from_the_students_words(message, expected):
+    for title, priority in expected.items():
+        category = "Exam" if "Exam" in title else None
+        assert task_extraction.explicit_priority(title, category, message) == priority
+
+
+def test_model_cannot_invent_a_priority(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        {"proposals": [{"title": "Physics Exam", "priority": "high"}], "warnings": []},
+    )
+
+    result = task_extraction.extract_task_proposals(
+        student_text="I have a physics exam on Monday.",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-26T09:00:00Z",
+    )
+
+    assert result.proposals[0].priority == "medium"
 
 
 def test_date_wins_when_both_deadline_fields_are_sent(monkeypatch):

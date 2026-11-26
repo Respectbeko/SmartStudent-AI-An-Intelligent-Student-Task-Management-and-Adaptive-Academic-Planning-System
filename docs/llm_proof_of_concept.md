@@ -71,7 +71,7 @@ Building on this proof of concept, Sprint 2 expanded the initial prototype into 
 - **Bounded Conversation History (`app/chat_history.py`):** Passed the latest 10 `user`/`assistant` messages (capped at 2,000 characters each) into `extract_task_proposals()` to support follow-up references.
 - **Gated Chat Orchestration & MCP Retrieval (`app/agents/chat_orchestrator.py`, `app/mcp/client.py`):** Added clause-level intent routing and read-only task retrieval (`list_tasks`, `get_task`) over streamable HTTP MCP.
 - **Timeout, Security & Failure Isolation (`app/security.py`, `app/errors.py`):** Added `OLLAMA_TIMEOUT_SECONDS` (60s), `MCP_TIMEOUT_SECONDS` (10s), `X-Internal-API-Key` / `X-Student-ID` authentication, and safe HTTP `503` error handling.
-- **Expanded Regression Suite:** Expanded from the initial 8 proof-of-concept tests to 206 tests in Sprint 2 (189 unit, schema, security, failure-path and chat tests, plus 17 live Ollama tests marked `ollama`).
+- **Expanded Regression Suite:** Expanded from the initial 8 proof-of-concept tests to 297 tests in Sprint 2 (280 unit, schema, security, failure-path and chat tests, plus 17 live Ollama tests marked `ollama`).
 
 ## 6. Conclusion
 

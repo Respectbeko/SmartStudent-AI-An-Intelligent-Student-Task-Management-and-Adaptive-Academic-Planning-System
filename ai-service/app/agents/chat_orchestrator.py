@@ -12,6 +12,66 @@ from app.mcp.client import list_student_tasks, validate_task_list
 class ChatIntents:
     retrieve_tasks: bool = False
     extract_tasks: bool = False
+    # Asks to change, complete or delete an existing task. The AI can't do
+    # that (AI permissions, issue #9): the reply says where the student does
+    # it in the app, and no new task is proposed from such a message.
+    change_tasks: bool = False
+
+
+CHANGE_TASKS_REPLY = (
+    "I can't change, complete or delete tasks myself. Open the task in the "
+    "Tasks tab: there you can edit it, mark it as done or delete it."
+)
+
+# Always about an existing task when they name one ("delete my essay").
+_TASK_NOUN_PATTERN = (
+    r"(?:task|tasks|assignment|assignments|exam|exams|midterm|final|quiz|"
+    r"project|presentation|homework|essay|report|lab|thesis|paper)"
+)
+# The task is the verb's object: "delete my physics exam", "move the quiz",
+# "cancel it" is not enough. Up to three words in between ("my physics lab
+# report"), but no preposition, so "delete old files for my lab" is no
+# request about the lab.
+_OBJECT = (
+    r"\s+(?:(?:my|the|this|that|these|those|all)\s+)?"
+    r"(?:(?!for\b|from\b|in\b|of\b|with\b|on\b|to\b|about\b)[a-z0-9']+\s+){0,3}?"
+    + _TASK_NOUN_PATTERN + r"\b"
+)
+_CHANGE_TASK = re.compile(
+    r"\b(?:delete|remove|cancel|erase|rename|reschedule|postpone|move|push|"
+    r"complete|finish)" + _OBJECT
+)
+_MARK_DONE = re.compile(
+    r"\bmark\s+(?:it|this|that|(?:my|the|this|that)\s+[a-z0-9' ]{1,40}?)\s+as\s+"
+    r"(?:done|complete|completed|finished)\b"
+)
+# "Change the deadline/priority of my report", "update my task".
+_EDIT_FIELD = re.compile(
+    r"\b(?:change|update|edit|set|extend|move|push)\s+(?:my|the|its|this|that)\s+"
+    r"(?:deadline|due date|priority|category|task|tasks)\b"
+)
+
+
+def asks_to_change_tasks(message: str) -> bool:
+    """Whether the message asks to change, complete or delete a task.
+
+    "Delete my physics exam", "move my exam to Friday", "mark the essay as
+    done", "change the deadline of my report". Not "how do I remove
+    duplicates in SQL" (no task), "I finished my essay" (a statement) or
+    "I have to delete old files for my lab" (the files, not the lab).
+    """
+
+    text = _normalise(message)
+
+    # "I need to finish my report" is work to do, not a request to tick it off.
+    if re.search(r"\b(?:need|have|has|must|got)\s+to\s+(?:complete|finish)\b", text):
+        text = re.sub(r"\b(?:complete|finish)\b", " ", text)
+
+    return bool(
+        _CHANGE_TASK.search(text)
+        or _MARK_DONE.search(text)
+        or _EDIT_FIELD.search(text)
+    )
 
 
 # Requests about tasks that already exist. These are answered from MCP, not
@@ -381,9 +441,16 @@ def detect_chat_intents(message: str, history=None) -> ChatIntents:
         if follow_up:
             extract_tasks = _history_names_a_deliverable(history)
 
+    change_tasks = asks_to_change_tasks(message)
+
+    if change_tasks:
+        # "Move my exam to Friday" is not a new exam.
+        extract_tasks = False
+
     return ChatIntents(
         retrieve_tasks=retrieve_tasks,
         extract_tasks=extract_tasks,
+        change_tasks=change_tasks,
     )
 
 
