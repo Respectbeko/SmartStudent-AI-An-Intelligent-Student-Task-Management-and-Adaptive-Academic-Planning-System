@@ -1,13 +1,21 @@
 import json
 import logging
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import httpx
 from ollama import Client, ResponseError
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from app.agents.deadline_words import (
+    appears_in,
+    resolve_date,
+    resolve_time,
+    split_date_and_time,
+    time_after,
+)
 from app.chat_history import prepare_history
 from app.config import (
     OLLAMA_BASE_URL,
@@ -68,6 +76,12 @@ def _ollama_chat(
             type(error).__name__,
         )
         raise OllamaUnavailableError() from error
+    finally:
+        # One client per call: close its connection, or every chat message
+        # leaves a socket to Ollama open.
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
 
     message = getattr(response, "message", None)
     content = getattr(message, "content", None)
@@ -82,8 +96,32 @@ def _ollama_chat(
 def _build_time_context(
     timezone_name: str,
     current_time_utc: str,
+    calendar: bool = True,
 ) -> str:
-    """Convert the backend's UTC time into the student's local time."""
+    """Convert the backend's UTC time into the student's local time.
+
+    With `calendar`, the next four weeks are listed too, so the model can
+    look dates up in a chat answer instead of calculating them."""
+
+    local_datetime = _local_now(timezone_name, current_time_utc)
+    utc_datetime = local_datetime.astimezone(timezone.utc)
+
+    context = (
+        f"Current UTC time: {utc_datetime.isoformat()}\n"
+        f"Student timezone: {timezone_name}\n"
+        f"Current student local date and time: {local_datetime.isoformat()}\n"
+        f"Today is {local_datetime:%A}."
+    )
+    if calendar:
+        context += (
+            "\n\nCALENDAR (look dates up here; never calculate them):\n"
+            + _calendar(local_datetime.date())
+        )
+    return context
+
+
+def _local_now(timezone_name: str, current_time_utc: str) -> datetime:
+    """The backend's current UTC time in the student's time zone."""
 
     utc_datetime = datetime.fromisoformat(
         current_time_utc.replace("Z", "+00:00")
@@ -92,17 +130,27 @@ def _build_time_context(
     if utc_datetime.tzinfo is None:
         raise ValueError("current_time_utc must include timezone information.")
 
-    utc_datetime = utc_datetime.astimezone(timezone.utc)
+    return utc_datetime.astimezone(ZoneInfo(timezone_name))
 
-    local_datetime = utc_datetime.astimezone(
-        ZoneInfo(timezone_name)
-    )
 
-    return (
-        f"Current UTC time: {utc_datetime.isoformat()}\n"
-        f"Student timezone: {timezone_name}\n"
-        f"Current student local date and time: {local_datetime.isoformat()}"
-    )
+CALENDAR_DAYS = 28
+
+
+def _calendar(today: date) -> str:
+    """The next four weeks, one line per day, so a small model can look up
+    "tomorrow" or "next Friday" instead of doing date arithmetic (which
+    qwen2.5:3b gets wrong most of the time)."""
+
+    next_monday = today + timedelta(days=7 - today.weekday())
+    lines = []
+    for offset in range(CALENDAR_DAYS):
+        day = today + timedelta(days=offset)
+        label = {0: " (today)", 1: " (tomorrow)"}.get(offset, "")
+        if next_monday <= day < next_monday + timedelta(days=7):
+            # "next Friday" is this one (app/agents/deadline_words.py).
+            label += " (next week)"
+        lines.append(f"- {day:%A} {day.isoformat()}{label}")
+    return "\n".join(lines)
 
 
 def extract_tasks(student_text: str) -> TaskExtraction:
@@ -227,61 +275,88 @@ def extract_tasks(student_text: str) -> TaskExtraction:
     
     # Assign priorities only when they are explicitly associated
     # with the individual task.
-    clauses = re.split(
-        r"(?<=[.!?])\s+|\b(?:but|whereas|while)\b",
-        student_text,
-        flags=re.IGNORECASE
-    )
-
-    updated_tasks = []
-
-    generic_words = {
-        "assignment", "exam", "examination", "midterm",
-        "project", "quiz", "presentation", "preparation",
-        "study", "task", "report", "essay"
-    }
-
-    for task in result.tasks:
-        title_words = set(re.findall(r"[a-z]+", task.title.lower()))
-        identifying_words = title_words - generic_words
-
-        # Use the category if the title has no identifying words.
-        if not identifying_words:
-            identifying_words = {task.category.lower()}
-
-        matching_clauses = [
-            clause for clause in clauses
-            if any(
-                re.search(r"\b" + re.escape(word) + r"\b", clause, re.IGNORECASE)
-                for word in identifying_words
-            )
-        ]
-
-        matching_text = " ".join(matching_clauses)
-
-        if re.search(
-            r"\b(low priority|unimportant|not urgent)\b",
-            matching_text,
-            re.IGNORECASE
-        ):
-            priority = "Low"
-
-        elif re.search(
-            r"\b(urgent|urgently|very important|critical|high priority)\b",
-            matching_text,
-            re.IGNORECASE
-        ):
-            priority = "High"
-
-        else:
-            priority = "Medium"
-
-        updated_tasks.append(
-            task.model_copy(update={"priority": priority})
+    updated_tasks = [
+        task.model_copy(
+            update={
+                "priority": explicit_priority(
+                    task.title, task.category, student_text
+                ).capitalize()
+            }
         )
+        for task in result.tasks
+    ]
 
     result = TaskExtraction(tasks=updated_tasks)
     return result
+
+
+_PRIORITY_CLAUSES = re.compile(
+    r"(?<=[.!?;])\s+|\s*,\s*|\s+(?:but|whereas|while|and|also)\s+",
+    re.IGNORECASE,
+)
+_GENERIC_TITLE_WORDS = {
+    "assignment", "exam", "examination", "midterm",
+    "project", "quiz", "presentation", "preparation",
+    "study", "task", "report", "essay", "homework", "lab",
+    "my", "the", "a", "an", "for", "of", "to",
+}
+_TASK_NOUNS = {
+    "assignment", "exam", "examination", "midterm", "final", "project",
+    "quiz", "presentation", "report", "essay", "homework", "lab", "thesis",
+    "paper", "coursework", "test",
+}
+_LOW_PRIORITY = re.compile(
+    r"\b(low priority|unimportant|not urgent|not important|can wait)\b",
+    re.IGNORECASE,
+)
+_HIGH_PRIORITY = re.compile(
+    r"\b(urgent|urgently|very important|critical|high priority|asap)\b",
+    re.IGNORECASE,
+)
+
+
+def explicit_priority(title: str, category: str | None, student_text: str) -> str:
+    """"low", "high" or "medium" from the student's own words about this task.
+
+    Only explicit wording counts ("urgent", "not urgent", ...), in the
+    clauses that name the task, so neither a deadline nor the category makes
+    a task high priority, and the model can't invent or drop a priority.
+    """
+
+    clauses = [c for c in _PRIORITY_CLAUSES.split(student_text) if c.strip()]
+    words = set(re.findall(r"[a-z0-9]+", title.lower())) - _GENERIC_TITLE_WORDS
+
+    # Use the category if the title has no identifying words.
+    if not words:
+        words = set(re.findall(r"[a-z]+", title.lower())) or {
+            (category or "").lower()
+        }
+
+    def names(clause: str, candidates) -> bool:
+        return any(
+            re.search(r"\b" + re.escape(word) + r"\b", clause, re.IGNORECASE)
+            for word in candidates if word
+        )
+
+    # A clause about this task, and one right after it that names no task
+    # at all ("... project due Friday. It is urgent.").
+    matching_clauses = []
+    previous_matched = False
+    for clause in clauses:
+        if names(clause, words):
+            matching_clauses.append(clause)
+            previous_matched = True
+        elif previous_matched and not names(clause, _TASK_NOUNS):
+            matching_clauses.append(clause)
+        else:
+            previous_matched = False
+    matching = " ".join(matching_clauses)
+
+    if _LOW_PRIORITY.search(matching):
+        return "low"
+    if _HIGH_PRIORITY.search(matching):
+        return "high"
+    return "medium"
 
 
 def extract_task_proposals(
@@ -304,6 +379,7 @@ def extract_task_proposals(
     time_context = _build_time_context(
         timezone_name,
         current_time_utc,
+        calendar=False,
     )
 
     messages: list[dict[str, str]] = [
@@ -330,32 +406,34 @@ def extract_task_proposals(
                 "- course: course name or null.\n"
                 "- category: Assignment, Exam, Project, Quiz, Presentation, Other, or null.\n"
                 "- priority: low, medium, high, or null.\n"
-                "- due_date: YYYY-MM-DD or null.\n"
-                "- due_date_only: true or false.\n"
-                "- due_at: ISO-8601 timestamp with timezone information, or null.\n"
-                "- evidence: always null for the current MVP.\n"
-                "- source_document_id: UUID or null.\n"
+                "- deadline_words: the student's own words for the deadline "
+                "DAY, copied exactly from the message, or null.\n"
+                "- time_words: the student's own words for the deadline TIME "
+                "of day, copied exactly from the message, or null.\n"
                 "Only title is required. Do not invent missing information.\n\n"
 
                 "DEADLINE RULES:\n"
-                "1. Use the supplied current time and student timezone "
-                "to interpret relative dates such as tomorrow and next Friday.\n"
-                "2. Never invent a deadline when none is stated.\n"
-                "3. For a date-only deadline, set due_date to YYYY-MM-DD, "
-                "due_date_only to true, and due_at to null.\n"
-                "4. For an exact date and time, set due_date to null, "
-                "due_date_only to false, and due_at to an ISO-8601 timestamp "
-                "that includes timezone information. Convert the student's local time "
-                "using the supplied timezone.\n"
-                "5. When there is no deadline, set due_date and due_at to null "
-                "and due_date_only to false.\n"
-                "6. A date or time mentioned for one task must not be applied "
-                "to another task unless the message clearly connects them.\n\n"
-                "7. A date-only deadline does not require a due_at timestamp. "
-                "Do not generate a warning just because due_at is null "
-                "when the deadline is date-only or absent.\n"
-                "8. Do not generate warnings for fields that are correctly null "
-                "according to these deadline rules.\n\n"
+                "1. Copy the words exactly as the student wrote them, for "
+                "example 'tomorrow', 'next Friday', 'Monday', 'in 3 days', "
+                "'December 5'. Do not turn them into a date and do not "
+                "calculate anything; the app does that.\n"
+                "2. time_words only when the student wrote a time, for "
+                "example '14:00' or '2pm'. Otherwise null.\n"
+                "3. Never invent a deadline. No deadline in the message: "
+                "deadline_words and time_words null.\n"
+                "4. Words for one task's deadline must not be used for another "
+                "task unless the message clearly connects them.\n"
+                "5. Do not warn about a missing time or a missing deadline.\n\n"
+
+                "EXAMPLES:\n"
+                "- 'exam tomorrow' -> deadline_words 'tomorrow', time_words null\n"
+                "- 'essay due Monday' -> deadline_words 'Monday', time_words null\n"
+                "- 'lab report by Friday 14:00' -> deadline_words 'Friday', "
+                "time_words '14:00'\n"
+                "- 'report due December 5 at 23:00' -> deadline_words "
+                "'December 5', time_words '23:00'\n"
+                "- 'prepare my presentation' -> deadline_words null, "
+                "time_words null\n\n"
 
                 "PRIORITY RULES:\n"
                 "1. Default to medium.\n"
@@ -389,10 +467,37 @@ def extract_task_proposals(
 
     raw_content = _ollama_chat(
         messages=messages,
-        response_format=ProposalResponse.model_json_schema(),
+        response_format=ModelProposalResponse.model_json_schema(),
     )
 
-    return parse_proposal_response(raw_content)
+    return parse_proposal_response(
+        raw_content,
+        timezone_name=timezone_name,
+        student_text=student_text,
+        current_time_utc=current_time_utc,
+    )
+
+
+class ModelProposal(BaseModel):
+    """What the model is asked to write. For the deadline it only copies the
+    student's words; `app/agents/deadline_words.py` turns them into a date
+    and the code builds `due_date` / `due_at` in the student's time zone."""
+
+    title: str
+    description: str | None = None
+    course: str | None = None
+    category: (
+        Literal["Assignment", "Exam", "Project", "Quiz", "Presentation", "Other"]
+        | None
+    ) = None
+    priority: Literal["low", "medium", "high"] | None = None
+    deadline_words: str | None = None
+    time_words: str | None = None
+
+
+class ModelProposalResponse(BaseModel):
+    proposals: list[ModelProposal] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 UNREADABLE_RESPONSE_WARNING = (
@@ -407,15 +512,99 @@ _CATEGORY_SPELLING = {
 }
 
 
-def _normalise_proposal(proposal: dict) -> dict:
-    """Fix spellings and deadline flags the model often gets slightly wrong.
+def _normalise_proposal(
+    proposal: dict,
+    zone: ZoneInfo,
+    today: date | None = None,
+    student_text: str = "",
+) -> dict:
+    """Fix spellings and deadline fields the model often gets slightly wrong.
 
-    Nothing is invented: a category or priority that can't be mapped becomes
-    null (the backend then uses its defaults), and a date wins over a time
-    when the model sends both.
+    The model's answer gives the deadline as the student's own words
+    (`deadline_words`, `time_words`), which are turned into `due_date` or
+    `due_at` here. The contract's fields (`due_date`, `due_at`, and a local
+    `due_time`) are accepted too. Nothing is invented: a category or
+    priority that can't be mapped becomes null (the backend then uses its
+    defaults). The key `_deadline_warning` holds a warning about the
+    deadline (with a `{title}` placeholder), or None.
     """
 
     proposal = dict(proposal)
+    raw_time = proposal.pop("due_time", None)
+
+    if "deadline_words" in proposal or "time_words" in proposal:
+        # The current answer format: the student's own words.
+        due_date, due_at, warning = _deadline_from_words(
+            proposal.pop("deadline_words", None),
+            proposal.pop("time_words", None),
+            today,
+            student_text,
+            zone,
+        )
+    else:
+        due_date, due_at, warning = _deadline_from_fields(
+            proposal.get("due_date"), proposal.get("due_at"), raw_time, zone
+        )
+
+    proposal["due_date"] = due_date
+    proposal["due_at"] = due_at
+    proposal["due_date_only"] = due_date is not None
+    proposal["_deadline_warning"] = warning
+    return _normalise_labels(proposal)
+
+
+def _deadline_from_words(
+    deadline_words,
+    time_words,
+    today: date | None,
+    student_text: str,
+    zone: ZoneInfo,
+) -> tuple[str | None, str | None, str | None]:
+    """(due_date, due_at, warning) from the words the model copied.
+
+    Words that aren't really in the student's message are ignored, so a
+    deadline the model made up never reaches the student. A time without
+    a date ("by 5pm") is today.
+    """
+
+    day_text = deadline_words if isinstance(deadline_words, str) else None
+    time_text = time_words if isinstance(time_words, str) else None
+
+    if day_text and time_text is None:
+        day_text, time_text = split_date_and_time(day_text)
+
+    warning = None
+    if day_text and not appears_in(day_text, student_text):
+        # Not the student's words: an invented or rewritten deadline.
+        day_text, warning = None, DEADLINE_UNREADABLE
+    if time_text and not appears_in(time_text, student_text):
+        time_text = None
+    if day_text and not time_text:
+        # The model often leaves out a time it should have copied.
+        time_text = time_after(day_text, student_text)
+
+    if today is None or (not day_text and not time_text):
+        return None, None, warning
+
+    day = resolve_date(day_text, today) if day_text else today
+    if day is None:
+        return None, None, DEADLINE_UNREADABLE
+
+    clock = resolve_time(time_text) if time_text else None
+    if time_text and clock is None:
+        if not day_text:
+            return None, None, DEADLINE_UNREADABLE
+        return day.isoformat(), None, TIME_UNREADABLE
+
+    if clock is not None:
+        # The exact instant, with the offset of that day (also across a
+        # daylight saving time change).
+        return None, datetime.combine(day, clock, tzinfo=zone).isoformat(), None
+    return day.isoformat(), None, None
+
+
+def _normalise_labels(proposal: dict) -> dict:
+    """Category and priority spellings, and evidence (Sprint 4) cleared."""
 
     category = proposal.get("category")
     if isinstance(category, str):
@@ -430,17 +619,37 @@ def _normalise_proposal(proposal: dict) -> dict:
             priority if priority in {"low", "medium", "high"} else None
         )
 
-    due_date, due_at, deadline_unreadable = _read_deadline(
-        proposal.get("due_date"), proposal.get("due_at")
-    )
-    proposal["due_date"] = due_date
-    proposal["due_at"] = due_at
-    proposal["due_date_only"] = due_date is not None
-    proposal["_deadline_unreadable"] = deadline_unreadable
-
     # Evidence is reserved for Sprint 4 documents.
     proposal["evidence"] = None
     return proposal
+
+
+def _deadline_from_fields(
+    raw_date, raw_at, raw_time, zone: ZoneInfo
+) -> tuple[str | None, str | None, str | None]:
+    """(due_date, due_at, warning) from the contract's own fields, with an
+    optional local `due_time` for a date."""
+
+    due_date, due_at, deadline_unreadable = _read_deadline(raw_date, raw_at)
+    warning = DEADLINE_UNREADABLE if deadline_unreadable else None
+
+    time_text = raw_time.strip() if isinstance(raw_time, str) else ""
+    if time_text:
+        local_time = _as_local_time(time_text)
+        if due_date is not None and local_time is not None:
+            # The exact instant, with the offset of that day (also across
+            # a daylight saving time change).
+            due_at = datetime.combine(
+                date.fromisoformat(due_date), local_time, tzinfo=zone
+            ).isoformat()
+            due_date = None
+        elif due_date is not None:
+            warning = TIME_UNREADABLE
+        elif due_at is None:
+            # A time without a date can't be placed.
+            warning = DEADLINE_UNREADABLE
+
+    return due_date, due_at, warning
 
 
 def _as_date(value: str) -> str | None:
@@ -496,15 +705,34 @@ def _read_deadline(raw_date, raw_at) -> tuple[str | None, str | None, bool]:
     return None, None, sent
 
 
-def _deadline_warning(title: str) -> str:
-    # The same wording the backend uses for a deadline it can't read.
-    return (
-        f"The deadline of “{title}” couldn't be read, "
-        "so it has none. Please add it."
-    )
+_LOCAL_TIME = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?")
 
 
-def parse_proposal_response(raw_content: str) -> ProposalResponse:
+def _as_local_time(value: str) -> time | None:
+    """`value` as a wall-clock time ("14:00", "9:30"), or None."""
+
+    match = _LOCAL_TIME.fullmatch(value)
+    if match is None:
+        return None
+    return time(int(match.group(1)), int(match.group(2)))
+
+
+# The first wording is the backend's own for a deadline it can't read.
+DEADLINE_UNREADABLE = (
+    "The deadline of “{title}” couldn't be read, so it has none. Please add it."
+)
+TIME_UNREADABLE = (
+    "The time of “{title}”'s deadline couldn't be read, so it's due at the "
+    "end of the day. Please check it."
+)
+
+
+def parse_proposal_response(
+    raw_content: str,
+    timezone_name: str = "UTC",
+    student_text: str = "",
+    current_time_utc: str | None = None,
+) -> ProposalResponse:
     """The model's JSON answer as checked proposals.
 
     Each proposal is validated on its own, so one unreadable proposal (for
@@ -528,6 +756,12 @@ def parse_proposal_response(raw_content: str) -> ProposalResponse:
         logger.warning("Task proposal response could not be validated.")
         return ProposalResponse(warnings=[UNREADABLE_RESPONSE_WARNING])
 
+    zone = ZoneInfo(timezone_name)
+    today = (
+        _local_now(timezone_name, current_time_utc).date()
+        if current_time_utc
+        else None
+    )
     proposals: list[TaskProposal] = []
     deadline_warnings: list[str] = []
     unreadable = 0
@@ -537,8 +771,8 @@ def parse_proposal_response(raw_content: str) -> ProposalResponse:
             unreadable += 1
             continue
 
-        normalised = _normalise_proposal(item)
-        deadline_unreadable = normalised.pop("_deadline_unreadable")
+        normalised = _normalise_proposal(item, zone, today, student_text)
+        deadline_warning = normalised.pop("_deadline_warning")
 
         try:
             proposal = TaskProposal.model_validate(normalised)
@@ -546,9 +780,17 @@ def parse_proposal_response(raw_content: str) -> ProposalResponse:
             unreadable += 1
             continue
 
+        if student_text:
+            # Only the student's explicit words set a priority.
+            proposal.priority = explicit_priority(
+                proposal.title, proposal.category, student_text
+            )
+
         proposals.append(proposal)
-        if deadline_unreadable:
-            deadline_warnings.append(_deadline_warning(proposal.title))
+        if deadline_warning:
+            deadline_warnings.append(
+                deadline_warning.format(title=proposal.title)
+            )
 
     warnings = (
         [w for w in raw_warnings if isinstance(w, str) and w.strip()]

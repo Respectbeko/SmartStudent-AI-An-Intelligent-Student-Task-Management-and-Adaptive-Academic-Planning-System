@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.agents.chat_orchestrator import (
+    CHANGE_TASKS_REPLY,
     detect_chat_intents,
     format_task_list,
     retrieve_tasks_if_needed,
@@ -113,6 +114,10 @@ async def chat(
         content_parts.append(
             format_task_list(retrieved_tasks, timezone=request.timezone)
         )
+
+    # Change and delete requests: the student does them in the app.
+    if intents.change_tasks:
+        content_parts.append(CHANGE_TASKS_REPLY)
 
     # Describe newly detected task proposals.
     if result.proposals:
