@@ -11,19 +11,17 @@
 |---|---|---|
 | App (Person S) | Task list, create, detail, edit, delete and status changes; form validation and error states; sign-in and registration; AI chat with delivery states, Retry and the proposed-task review sheet; network repositories for tasks and chat; pull-to-refresh | #4, #6, #8, #18, #19, #21 |
 | Backend (Person J) | Auth; task CRUD stored in PostgreSQL; date and field validation; proposal confirm; `tasks/extract`; chat endpoints with stored conversations; read-only MCP tools (`list_tasks`, `get_task`); API and MCP authorization tests | #16, #17, #20, #22, #23 |
-| AI service (Person Z) | Task extraction (titles, dates, priorities), structured-output validation, tests for ambiguous and invalid requests | #32 (open) |
+| AI service (Person Z) | Task extraction (titles, dates, priorities), structured-output validation, tests for ambiguous and invalid requests, chat routing (task list over MCP, task proposals, generated answers), internal key check | #32, with review fixes #35–#38 |
 | Contract | API contract v0.3.1 and v0.4 (`due_date`, `category`) | #5, #11 |
 
-**Not finished in Sprint 2:**
-- "Integrate the LLM into the backend workflow" and "Connect the orchestration layer to the MCP client" (Person Z). The backend calls `/internal/v1/chat` and `/internal/v1/extract-tasks`, but the real AI service isn't on `main` yet. Until it is, chat and `tasks/extract` answer `503`.
-- So the "LLM-powered task creation" part of the deliverable can only be shown with a stand-in AI service, or from PR #32's branch.
+**Finished after the sprint end:** "Integrate the LLM into the backend workflow" and "Connect the orchestration layer to the MCP client" (Person Z) reached `main` on 2026-11-26 (#32, #35–#38). The backend now gets real answers from `/internal/v1/chat` and `/internal/v1/extract-tasks`, so the demo can use the real AI service.
 
 ## Demo script
 
 Run it on one laptop with the Android emulator. It takes about 15 minutes.
 
 1. **Backend** (from `backend/`, see `backend/README.md` → "Setup"): `docker compose up -d`, `alembic upgrade head`, `uvicorn app.main:app --host 0.0.0.0 --port 8000`. Check <http://localhost:8000/api/v1/health>.
-2. **AI service:** start Person Z's service on `127.0.0.1:8001` (from PR #32's branch until it's merged). If it isn't available, use a stand-in that answers `/internal/v1/chat` and `/internal/v1/extract-tasks`, and say so in the demo.
+2. **AI service** (from `ai-service/` on `main`, see `README.md` → "Local Setup & Running"): Ollama running with `qwen2.5:3b` (`ollama pull qwen2.5:3b`). Copy `.env.example` to `.env` and set `INTERNAL_API_KEY` to the backend's value. Start it with `.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001`. Send one chat message before the demo: the model's first load can take up to a minute.
 3. **App:** build the debug app with `USE_BACKEND = true` (in `android/app/build.gradle.kts`, demo build only; don't commit the change) and install it on the emulator.
 4. Show, in this order:
    1. Register a new student, then sign out and sign in again.
