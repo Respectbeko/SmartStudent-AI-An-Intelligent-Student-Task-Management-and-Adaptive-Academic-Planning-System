@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from app.models import Job, JobStatus
+from app.models import Job, JobStatus, StudyPlan
 from app.study_planning import SUMMARY_DEFAULT_ORDER, SUMMARY_WITHOUT_AI
 from tests.conftest import TEST_INTERNAL_KEY, FakeAIService
 
@@ -253,6 +253,30 @@ def test_the_job_is_running_and_no_transaction_is_open_while_the_ai_works(
     make_plan(api, ada)
 
     assert seen == [JobStatus.RUNNING]
+
+
+def test_a_job_already_reported_as_failed_saves_no_plan(
+    api: TestClient, ada: dict[str, str], fake_ai: FakeAIService, clock: Clock, engine: Engine
+) -> None:
+    add_task(api, ada)
+
+    def reported_as_failed_meanwhile() -> None:
+        # What `GET jobs/{id}` does after JOB_STALE_MINUTES while the AI is slow.
+        with Session(engine) as session:
+            job = session.scalars(select(Job)).one()
+            job.status = JobStatus.FAILED
+            job.error_message = "The study plan couldn't be made. Please try again."
+            job.updated_at = clock()
+            session.commit()
+
+    fake_ai.on_request = reported_as_failed_meanwhile
+    job = generate(api, ada).json()
+
+    finished = api.get(f"{JOBS}/{job['id']}", headers=ada).json()
+    assert finished["status"] == "failed"
+    assert finished["result_id"] is None
+    with Session(engine) as session:
+        assert session.scalars(select(StudyPlan)).all() == []
 
 
 def test_a_job_fails_with_a_readable_message_when_planning_breaks(

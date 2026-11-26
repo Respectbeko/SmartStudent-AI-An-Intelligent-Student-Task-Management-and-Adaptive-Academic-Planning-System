@@ -212,8 +212,11 @@ def _place(
     remaining = dict(needs)
     used_per_day: dict[date, int] = {}
     placed: list[tuple[PlanTask, datetime, datetime]] = []
+    # The break also holds across free times that touch or lie close together
+    # (09:00–12:00 and 12:00–13:00): the next session waits for it.
+    rested_at: datetime | None = None
     for stretch in stretches:
-        cursor = stretch.start
+        cursor = stretch.start if rested_at is None else max(stretch.start, rested_at)
         while cursor < stretch.end:
             left_today = (
                 daily_limit - used_per_day.get(stretch.day, 0) if daily_limit is not None else math.inf
@@ -236,7 +239,7 @@ def _place(
             placed.append((task, cursor, end))
             remaining[task.id] -= length
             used_per_day[stretch.day] = used_per_day.get(stretch.day, 0) + length
-            cursor = end + timedelta(minutes=BREAK_MINUTES)
+            cursor = rested_at = end + timedelta(minutes=BREAK_MINUTES)
     return placed, remaining
 
 

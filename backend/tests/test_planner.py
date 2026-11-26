@@ -335,3 +335,77 @@ def test_a_small_daily_limit_splits_without_short_pieces() -> None:
     result = plan([essay], daily_limit=45)
     assert_rules(result, [essay])
     assert lengths(result, essay) == [45, 45, 30]
+
+
+def test_free_times_that_touch_still_get_a_break_between_sessions() -> None:
+    # The API allows touching free times (09:00–10:30, 10:30–12:00, 12:00–13:30).
+    slots = [FreeSlot(0, time(9), time(10, 30)), FreeSlot(0, time(10, 30), time(12)), FreeSlot(0, time(12), time(13, 30))]
+    essay = task(minutes=360)
+    result = plan([essay], days=1, free_slots=slots)
+
+    assert_rules(result, [essay])
+    assert [(s.start_at, s.end_at) for s in result.sessions] == [
+        (local(MONDAY, 9), local(MONDAY, 10, 30)),
+        (local(MONDAY, 10, 45), local(MONDAY, 12)),
+        (local(MONDAY, 12, 15), local(MONDAY, 13, 30)),
+    ]
+
+
+def test_free_times_closer_than_a_break_wait_for_it() -> None:
+    slots = [FreeSlot(0, time(9), time(10)), FreeSlot(0, time(10, 5), time(11, 30))]
+    essay = task(minutes=135)
+    result = plan([essay], days=1, free_slots=slots)
+
+    assert_rules(result, [essay])
+    assert [(s.start_at, s.end_at) for s in result.sessions] == [
+        (local(MONDAY, 9), local(MONDAY, 10)),
+        (local(MONDAY, 10, 15), local(MONDAY, 11, 30)),
+    ]
+
+
+def test_random_plans_keep_every_rule() -> None:
+    """Seeded random free times, tasks, limits and advice, in several zones."""
+    import random
+
+    rng = random.Random(20261126)
+    zones = [ISTANBUL, BERLIN, ZoneInfo("America/New_York"), ZoneInfo("Pacific/Auckland"), ZoneInfo("Asia/Kolkata")]
+    for _ in range(1500):
+        zone = rng.choice(zones)
+        now = BEFORE + timedelta(minutes=rng.randint(0, 3 * 24 * 60))
+        start = now.astimezone(zone).date() + timedelta(days=rng.randint(0, 2))
+        slots = []
+        for weekday in range(7):
+            at = rng.randint(6, 20) * 60
+            for _ in range(rng.randint(0, 3)):
+                begin = at + rng.choice([0, 5, 15, 30])
+                end = begin + rng.choice([15, 20, 40, 60, 95, 180])
+                if end >= 24 * 60:
+                    break
+                slots.append(FreeSlot(weekday, time(begin // 60, begin % 60), time(end // 60, end % 60)))
+                at = end
+        tasks = [
+            task(
+                f"T{i}",
+                due=None if rng.random() < 0.2 else now + timedelta(minutes=rng.randint(-600, 20 * 24 * 60)),
+                minutes=rng.choice([None, 15, 30, 45, 100, 105, 180, 600]),
+                priority=rng.choice(list(TaskPriority)),
+            )
+            for i in range(rng.randint(1, 6))
+        ]
+        limit = rng.choice([None, 30, 45, 120])
+        advice = None
+        if rng.random() < 0.5:
+            shuffled = rng.sample(tasks, len(tasks))
+            advice = PlanAdvice([TaskAdvice(t.id, rng.choice([None, 40, 200]), None) for t in shuffled], None)
+        result = plan(
+            tasks, days=rng.randint(1, 14), start_date=start, zone=zone, now=now,
+            free_slots=slots if rng.random() < 0.8 else [], daily_limit=limit, advice=advice,
+        )
+        assert_rules(result, tasks)
+        assert all(s.start_at >= now for s in result.sessions)
+        if limit is not None:
+            per_day: dict[date, int] = {}
+            for s in result.sessions:
+                day = s.start_at.astimezone(zone).date()
+                per_day[day] = per_day.get(day, 0) + int((s.end_at - s.start_at).total_seconds() // 60)
+            assert max(per_day.values(), default=0) <= limit
