@@ -1,0 +1,2 @@
+touch backend/app/routers/availability.py backend/app/routers/jobs.py backend/app/routers/study_plans.py
+touch backend/tests/test_sprint3.py
