@@ -11,10 +11,11 @@ SmartStudent AI uses the Model Context Protocol (MCP) to let the Python AI servi
 
 During Sprint 2 integration, the AI-service and backend teams finalized a **read-only** MCP contract for task retrieval rather than exposing write/mutation tools over MCP:
 
-| Tool | Arguments | Purpose | Sprint 2 Status |
+| Tool | Arguments | Purpose | Current Status |
 |---|---|---|---|
 | `list_tasks` | `status?`, `course?`, `limit?` (default `100`) | Retrieve the authenticated student's tasks (soonest deadline first) plus `total` | Implemented in `app/mcp/client.py`; unit-tested; verified end-to-end with the live backend |
 | `get_task` | `task_id` | Retrieve a single task belonging to the authenticated student | Implemented in `app/mcp/client.py` (`get_student_task`); unit-tested |
+| `get_availability` | — | Retrieve the authenticated student's local `HH:MM` free-time windows (`uses_default` when none are set) | Implemented on the backend MCP server (`main`); AI client integration in Sprint 3 |
 
 ### Architectural Separation: Read-Only MCP vs. Proposals
 - **No write MCP tools in Sprint 2:** `create_task`, `update_task`, and `delete_task` are intentionally not exposed as MCP tools.
@@ -31,7 +32,7 @@ Every MCP request sets authentication and student context strictly in code (`_bu
 - `X-Student-ID`: Required student UUID; malformed UUIDs return `400` and unknown students return a tool error.
 - `X-Timezone`: Student's IANA time zone name (e.g., `Europe/Istanbul`), forwarded from the backend request.
 
-Because no MCP tool accepts a `student_id` argument, prompt injection cannot make the LLM query another student's records. Only tools in `ALLOWED_TOOLS` (`{"list_tasks", "get_task"}`) are permitted by the client.
+Because no MCP tool accepts a `student_id` argument, prompt injection cannot make the LLM query another student's records. Only tools in `ALLOWED_TOOLS` (`{"list_tasks", "get_task"}` in Sprint 2, expanding to include `get_availability` in Sprint 3) are permitted by the client.
 
 ### 3.2 Dates, Times, and Timezones
 
@@ -88,17 +89,17 @@ Because no MCP tool accepts a `student_id` argument, prompt injection cannot mak
 |---|---|---:|---|
 | `task_id` | string | Yes | Unique task identifier |
 
-## 5. Future Planned Capabilities (Sprints 3–4)
+## 5. Planned Capabilities & Internal Interfaces (Sprints 3–4)
 
-The following capabilities from the original Sprint 1 design remain planned for future sprints and are **not yet implemented**:
+The following capabilities align with the agreed Sprint 3 and Sprint 4 backend/AI contracts:
 
-- **Sprint 3 — Study Planning & Availability Interfaces:**
-  - Reading student weekly availability slots (`availabilities` in the backend schema) and existing task workloads.
-  - Generating proposed study schedules and handling schedule updates/conflicts with explicit student approval.
-- **Sprint 4 — Document Intelligence & RAG:**
-  - Retrieving processed document metadata/chunks (`documents` in the backend schema) for citation-grounded question answering.
-
-Exact MCP tool or internal REST contracts for Sprint 3 study planning will be finalized with the backend developer before implementation.
+- **Sprint 3 — Study Planning Advice (`POST /internal/v1/plan-advice`):**
+  - **Reading availability (`get_availability`):** The backend's read-only MCP tool `get_availability` is already implemented on `main` (returning local `HH:MM` free-time windows and `uses_default` when none are configured). The AI service will add `get_availability` to its MCP client in Sprint 3 alongside `list_tasks`.
+  - **AI advises, backend schedules:** Instead of the AI service generating calendar slots directly, `POST /internal/v1/plan-advice` returns a suggested task order, recommended study minutes, and a rationale per task plus an overall summary. The backend's deterministic scheduler places the sessions into available windows and enforces scheduling rules.
+- **Sprint 4 — Document Ingestion & Grounded Q&A:**
+  - **Synchronous document ingestion (`POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`):** The backend sends uploaded files directly via `multipart/form-data` and reads `200 {"page_count", "warnings"}` or `422 {"error_message"}` synchronously (no async callbacks), removing indexed vectors on `DELETE`.
+  - **Document metadata (`list_documents`):** A new read-only MCP tool, scoped to `X-Student-ID` like the others, returning the student's own document metadata (id, filename, `content_type`, `status`, `page_count`, `uploaded_at`). No tool returns file content.
+  - **Citation-grounded Q&A (`POST /internal/v1/ask`):** Dedicated endpoint returning `{"status", "answer", "citations", "warnings"}` (including `"insufficient_evidence"` when retrieval similarity falls below threshold), while `POST /internal/v1/chat` keeps `document_ids` and `citations` as defined in the contract.
 
 ## 6. Current Verification Status (Sprint 2)
 

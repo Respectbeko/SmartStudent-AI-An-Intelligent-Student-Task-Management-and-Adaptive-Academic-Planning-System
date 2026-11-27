@@ -26,7 +26,7 @@ AI Service (FastAPI / Ollama / Agents / MCP Client / RAG)
 ### Team Ownership
 - **Android Application (`android/`):** Kotlin, Jetpack Compose, Retrofit, and `kotlinx.serialization`. Communicates exclusively with the backend REST API.
 - **Backend & MCP Server (`backend/`):** FastAPI REST API, PostgreSQL persistence, JWT authentication, task/proposal CRUD, scheduling persistence, and the streamable HTTP MCP server.
-- **AI Service (`ai-service/`):** Local LLM integration via Ollama, academic task proposal extraction, deterministic chat intent routing, bounded conversation history, read-only MCP client integration, adaptive study planning (Sprint 3), and RAG document intelligence (Sprint 4).
+- **AI Service (`ai-service/`):** Local LLM integration via Ollama, academic task proposal extraction, deterministic chat intent routing, bounded conversation history, read-only MCP client integration, study planning advice (`POST /internal/v1/plan-advice`, Sprint 3), and RAG document ingestion/Q&A (`POST /internal/v1/documents`, `POST /internal/v1/ask`, Sprint 4).
 
 ---
 
@@ -101,7 +101,7 @@ cd ai-service
 ## 4. Development Roadmap
 
 - **Sprint 1 (Completed):** Hardware-constrained LLM evaluation (`docs/llm_comparison.md`), Ollama proof of concept (`docs/llm_proof_of_concept.md`), initial FastAPI service, and architecture design.
-- **Sprint 2 (Current — Ready for Sign-Off):** Structured task proposals, gated chat intent orchestration, bounded history, internal authentication, read-only MCP client (`docs/mcp_integration_plan.md`), timeout/503 error isolation, generated chat replies, and 326 tests.
-- **Sprint 3 (Planned):** AI Study Planning & Scheduling Intelligence—workload analysis, deadline/priority/duration balancing, availability-aware study session distribution, and unschedulable task explanations.
-- **Sprint 4 (Planned):** RAG & Academic Document Intelligence (`docs/rag_pipeline.md`)—PDF, DOCX, XLSX, and image/scanned document processing (OCR + configurable vision component), configurable embeddings (`nomic-embed-text`), ChromaDB retrieval with citations, and external web search fallback.
+- **Sprint 2 (Completed):** Structured task proposals, gated chat intent orchestration, bounded history, internal authentication, read-only MCP client (`docs/mcp_integration_plan.md`), timeout/503 error isolation, generated chat replies, and 326 tests.
+- **Sprint 3 (Planned):** Study Planning Advice (`POST /internal/v1/plan-advice`)—analyzing open tasks (`list_tasks`) and student availability (`get_availability`) to recommend task ordering, suggested study minutes, per-task rationales, and a plan summary while the backend's deterministic scheduler places sessions.
+- **Sprint 4 (Planned):** RAG & Academic Document Intelligence (`docs/rag_pipeline.md`)—synchronous multipart ingestion (`POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`) for PDF, DOCX, XLSX, and OCR/scanned files, local embeddings (`nomic-embed-text`), ChromaDB retrieval, and citation-backed Q&A (`POST /internal/v1/ask`) with deterministic `insufficient_evidence` handling.
 - **Sprint 5 (Planned):** Full Multi-Agent Integration & Evaluation (`docs/agent_workflow.md`)—end-to-end agent handoffs, local hardware memory/latency optimization, accuracy/failure evaluation, and final demonstration.
