@@ -53,7 +53,7 @@ Document upload, file storage (`file_path`), and document metadata (`documents` 
 | Chunking Component | AI Service (`app/rag/`) | Divides extracted content into manageable sections while preserving structure |
 | Embedding Component | AI Service (`app/rag/`) | Converts text chunks into numerical vectors via a configurable embedding model |
 | Vector Store (ChromaDB) | AI Service (`app/rag/`) | Stores embeddings, document chunks, and ownership/location metadata |
-| Document Retrieval | AI Service (`app/rag/`) | Searches uploaded academic materials filtered by `student_id` and optional `course` / `document_ids` |
+| Document Retrieval | AI Service (`app/rag/`) | Searches uploaded academic materials filtered by `student_id` and restricted to the explicit `document_ids` list sent by the backend |
 | AI Orchestrator & Agents | AI Service (`app/agents/`) | Coordinates retrieval and generates citation-backed answers (`POST /internal/v1/ask` and `POST /internal/v1/chat`) |
 
 ### 2.3 High-Level Processing Flow
@@ -67,7 +67,7 @@ Document upload, file storage (`file_path`), and document metadata (`documents` 
 7. The embedding component generates vectors using the configured embedding model.
 8. Chunks, embeddings, and metadata are stored in ChromaDB under `student_id` and `document_id`.
 9. The AI service returns `200 {"page_count", "warnings"}` (or `422 {"error_message"}` if the file cannot be read) directly in the HTTP response—no async callback is used—and the backend updates the document's `ready` or `failed` status.
-10. When a student asks an academic question via `POST /internal/v1/ask` (or includes `document_ids` in `POST /internal/v1/chat`), the AI service retrieves matching chunks filtered to that student.
+10. When a student asks an academic question via `POST /internal/v1/ask` (or includes `document_ids` in `POST /internal/v1/chat`), the AI service retrieves matching chunks filtered to that student and to the explicit `document_ids` list the backend sends.
 11. If retrieved chunks meet the relevance threshold, the Academic Assistant Agent generates a grounded answer with structured `citations`; otherwise, it deterministically returns `status: "insufficient_evidence"` with `citations: []` without invoking the LLM.
 12. When a student deletes a document on the backend, the backend calls `DELETE /internal/v1/documents/{document_id}` so the AI service purges its indexed chunks from ChromaDB.
 
@@ -76,9 +76,9 @@ Document upload, file storage (`file_path`), and document metadata (`documents` 
 - **Authenticated, student-scoped access:** All requests between the backend and AI service must be authenticated (`X-Internal-API-Key`) and strictly restricted to the document belonging to the requesting `student_id` (`X-Student-ID`).
 
 #### Internal Document & Q&A Endpoints (Sprint 4 Contract)
-- **Ingestion (`POST /internal/v1/documents`):** Synchronous `multipart/form-data` upload carrying the file bytes and metadata (`document_id`, `student_id`, `content_type`, filename, and optional free-text `course`). Returns `200 {"page_count", "warnings"}` on success or `422 {"error_message"}` on extraction failure. No document versioning or replacement exists; a document is uploaded once and deleted.
+- **Ingestion (`POST /internal/v1/documents`):** Synchronous `multipart/form-data` upload with the form fields `file`, `document_id`, `filename` and `content_type`; the student comes from the `X-Student-ID` header, never from a form field. Returns `200 {"page_count", "warnings"}` on success or `422 {"error_message"}` on extraction failure (shown to the student as the document's error). The backend checks PDF page counts and image size itself; for DOCX the AI service answers `page_count` and rejects more than 100 pages with `422` (`page_count` is `null` when no reliable count is available, and for XLSX and images). No document versioning or replacement exists; a document is uploaded once and deleted.
 - **Deletion (`DELETE /internal/v1/documents/{document_id}`):** Purges all ChromaDB chunks and embeddings associated with `document_id` for the authenticated `student_id`.
-- **Academic Q&A (`POST /internal/v1/ask`):** Dedicated endpoint returning `{"status", "answer", "citations", "warnings"}` (`status`: `"answered"` or `"insufficient_evidence"`). `POST /internal/v1/chat` keeps `document_ids` and `citations` as defined in the contract.
+- **Academic Q&A (`POST /internal/v1/ask`):** Dedicated endpoint returning `{"status", "answer", "citations", "warnings"}` (`status`: `"answered"` or `"insufficient_evidence"`) for the request `{"student_id", "question", "document_ids", "timezone", "current_time_utc"}`. `document_ids` is always an explicit list of the student's `ready` documents (never `null`); an empty list means no documents. `POST /internal/v1/chat` keeps `document_ids` and `citations` as defined in the contract.
 
 ### 2.4 Modular Design
 
@@ -155,7 +155,6 @@ All document processors must produce a common structured representation containi
 
 - Document ID (`document_id`).
 - Student ID (`student_id`) from trusted backend context.
-- Course name (`course`, free text), when applicable.
 - Document filename and format (`content_type`).
 - Extracted text.
 - Extracted tables.
@@ -200,7 +199,6 @@ Each chunk must preserve metadata including:
 - Unique chunk ID.
 - `document_id`.
 - `student_id` (trusted ownership reference).
-- `course` (free text), when applicable.
 - Original filename.
 - Page number, worksheet name, or section reference.
 - Content type (`text`, `table`, or `visual_description`).
@@ -222,7 +220,7 @@ Visual content is first converted into textual descriptions by the OCR/vision pi
 
 SmartStudent AI plans to use a local ChromaDB deployment for Sprint 4 development and retrieval.
 
-Every vector query must enforce mandatory metadata filtering on `student_id`, with optional filtering on free-text `course` and `document_id` (or `document_ids`). Student ownership restrictions must never be bypassed by course or document filters.
+Every vector query must enforce mandatory metadata filtering on `student_id`, and mandatory filtering on the explicit `document_ids` list sent by the backend (only the student's `ready` documents). The AI service never widens a search beyond that list, so documents that are still processing or were just deleted never appear in answers.
 
 Original uploaded files remain managed by the backend's file storage (`file_path`); ChromaDB stores only chunks, vectors, and metadata references.
 
@@ -230,25 +228,21 @@ Original uploaded files remain managed by the backend's file storage (`file_path
 
 ### 6.1 Semantic Search & Filtering
 
-Retrieval embeds the student's question and searches ChromaDB for semantically similar chunks belonging to the authenticated `student_id`, supporting scoped searches across:
-
-- Specific `document_ids` sent in `ChatRequest`.
-- All documents associated with a course.
-- All active documents owned by the student when broader context is needed.
+Retrieval embeds the student's question and searches ChromaDB for semantically similar chunks belonging to the authenticated `student_id`, restricted to the explicit `document_ids` list in the request. The backend resolves "all documents" to the list of the student's `ready` documents before calling the AI service, so the AI service never searches outside the list it receives.
 
 The top-$k$ chunk count and similarity threshold will remain configurable and be calibrated during Sprint 4 evaluation.
 
 ### 6.2 Insufficient Evidence Handling
 
-When no chunks exist for the requested `document_ids` or the highest vector similarity score falls below a configurable relevance threshold (e.g., cosine similarity `< 0.35`), `/internal/v1/ask` deterministically returns `status: "insufficient_evidence"`, a brief plain-text explanation stating the documents do not contain enough information, and `citations: []`—without calling `qwen2.5:3b` to generate a speculative answer.
+When no chunks exist for the requested `document_ids` or the highest vector similarity score falls below a configurable relevance threshold (e.g., cosine similarity `< 0.35`), `/internal/v1/ask` deterministically returns `status: "insufficient_evidence"`, a brief plain-text explanation stating the documents do not contain enough information, and `citations: []`—without calling `qwen2.5:3b` to generate a speculative answer. On the app-facing API, `answer` is `null` for this status and the app shows its own message, so the backend ignores the explanation text. The backend also turns an `answered` reply with no valid citations left after its checks into `insufficient_evidence`.
 
 ### 6.3 Citation Location Formats
 
-Each returned citation includes `document_id`, `filename`, `page` (`int | null`), `location` (`str`), and a short quoted `snippet`:
+Each returned citation is `{document_id, page, location, excerpt}`: `page` (`int | null`), `location` (`str`), and a short quoted `excerpt`. The backend adds `document_name` from its database and cuts `excerpt` to 500 and `location` to 200 characters:
 - **PDF:** `page` is the 1-based page integer; `location` is `"page 4"` (or `"pages 4–5"`).
 - **DOCX:** `page` is `null`; `location` is the heading or paragraph reference (e.g., `"Section 2: Memory Management"` or `"paragraph 12"`).
 - **XLSX:** `page` is `null`; `location` is `"Sheet 'Grades', rows 4–9"`.
-- **Standalone images:** `page` is `null`; `location` is `"OCR text"`.
+- **Standalone images:** `page` is `null`; `location` is `"OCR text"` for OCR-only content, or a description of the visual part when the vision component is used (e.g., `"Image: bar chart, top right"`, as agreed in contract v0.3).
 
 ### 6.4 Future Retrieval Improvements
 
@@ -262,13 +256,13 @@ Individual agents do not query ChromaDB directly. The orchestrator centralizes r
 
 - Retrieved text, table, or visual description.
 - Document ID (`document_id`) and filename.
-- Page number (`page`, integer or `null`) and human-readable `location` reference (`"page 4"`, `"Section 2: Memory Management"`, `"Sheet 'Grades', rows 4–9"`, or `"OCR text"`).
+- Page number (`page`, integer or `null`) and human-readable `location` reference (`"page 4"`, `"Section 2: Memory Management"`, `"Sheet 'Grades', rows 4–9"`, `"OCR text"`, or `"Image: bar chart, top right"`).
 - Similarity score used to evaluate the `insufficient_evidence` threshold before invoking the LLM.
 
 ### 7.2 Agent Roles with RAG
 
 - **Academic Assistant Agent:** Answers course questions via `POST /internal/v1/ask` (`{"status", "answer", "citations", "warnings"}`) and populates `ChatResponse.citations` when `document_ids` are passed to `POST /internal/v1/chat`.
-- **Task Extraction Agent:** Extracts academic tasks and deadlines from uploaded syllabi/calendars into `TaskProposal` objects with `source_document_id` set, still requiring explicit student confirmation before saving.
+- **Task Extraction Agent:** Extracts academic tasks and deadlines from uploaded syllabi/calendars into `TaskProposal` objects with `source_document_id` set, still requiring explicit student confirmation before saving. The backend calls `POST /internal/v1/extract-tasks` with `document_id` instead of `message`, and the AI service reads that document's own chunks.
 - **Study Planning Agent:** Uses extracted syllabus topics and exam requirements alongside task deadlines and availability.
 
 ### 7.3 Source Attribution & Insufficient Evidence Rules
@@ -304,7 +298,7 @@ Format-specific parsing errors, OCR/vision failures, embedding timeouts, and Chr
 2. Benchmark and select a lightweight, configurable vision/OCR pipeline suitable for 8 GB RAM / 4 GB VRAM hardware.
 3. Define common document, chunk, and citation schemas (`page`, `location`, `status`) in `app/schemas/`.
 4. Implement modular extractors for PDF, DOCX, XLSX, and standalone images in `app/rag/`.
-5. Implement structure-preserving chunking (500 tokens / 100 overlap) with metadata preservation (`student_id`, `document_id`, free-text `course`, `page`, `location`).
+5. Implement structure-preserving chunking (500 tokens / 100 overlap) with metadata preservation (`student_id`, `document_id`, `page`, `location`).
 6. Integrate configurable Ollama embeddings (`nomic-embed-text`) and local ChromaDB storage with `student_id` filtering and sequential execution.
 7. Implement `POST /internal/v1/ask` (`{"status", "answer", "citations", "warnings"}`) with deterministic `insufficient_evidence` threshold gating, and connect `document_ids` / `citations` to `POST /internal/v1/chat`.
 8. Add `DELETE /internal/v1/documents/{document_id}` cleanup hooks and test tenant isolation, citation location formats, `insufficient_evidence` thresholds, and failure paths.

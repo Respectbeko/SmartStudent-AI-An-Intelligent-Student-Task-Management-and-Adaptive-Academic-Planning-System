@@ -98,6 +98,7 @@ The following capabilities align with the agreed Sprint 3 and Sprint 4 backend/A
   - **AI advises, backend schedules:** Instead of the AI service generating calendar slots directly, `POST /internal/v1/plan-advice` returns a suggested task order, recommended study minutes, and a rationale per task plus an overall summary. The backend's deterministic scheduler places the sessions into available windows and enforces scheduling rules.
 - **Sprint 4 — Document Ingestion & Grounded Q&A:**
   - **Synchronous document ingestion (`POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`):** The backend sends uploaded files directly via `multipart/form-data` and reads `200 {"page_count", "warnings"}` or `422 {"error_message"}` synchronously (no async callbacks), removing indexed vectors on `DELETE`.
+  - **Document metadata (`list_documents`):** A new read-only MCP tool, scoped to `X-Student-ID` like the others, returning the student's own document metadata (id, filename, `content_type`, `status`, `page_count`, `uploaded_at`). No tool returns file content.
   - **Citation-grounded Q&A (`POST /internal/v1/ask`):** Dedicated endpoint returning `{"status", "answer", "citations", "warnings"}` (including `"insufficient_evidence"` when retrieval similarity falls below threshold), while `POST /internal/v1/chat` keeps `document_ids` and `citations` as defined in the contract.
 
 ## 6. Current Verification Status (Sprint 2)
