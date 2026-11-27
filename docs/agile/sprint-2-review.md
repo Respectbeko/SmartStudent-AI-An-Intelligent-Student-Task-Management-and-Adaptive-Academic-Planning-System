@@ -1,6 +1,6 @@
 # Sprint 2 review: demonstration of the working increment
 
-**Status: draft.** The team still has to run the demo below together and fill in the "Demo session" table. Tick "Demonstrate the working increment" in issue #7 after that.
+**Status: done.** The team held the demo on 2026-11-27 (see "Demo session" below).
 
 **Sprint goal:** students can manage tasks in the Android app and create tasks from natural language.
 **Planned deliverable:** a working Android task manager with LLM-powered task creation and initial MCP integration.
@@ -44,9 +44,9 @@ That run was a test, not a demo to the team or the supervisor.
 
 | | |
 |---|---|
-| Date | |
-| Attendees | |
-| AI service used | real (branch/commit: ) / stand-in |
-| Shown | |
-| Feedback | |
-| New backlog items | |
+| Date | 2026-11-27, online on Microsoft Teams (screen share) |
+| Attendees | Person S, Person J, Person Z |
+| AI service used | real: `main` at `843114b`, Ollama with `qwen2.5:3b` |
+| Shown | All 9 steps of the demo script, on the Android emulator against the backend on PostgreSQL 17. Person S presented the backend part for Person J. |
+| Feedback | None |
+| New backlog items | None |
