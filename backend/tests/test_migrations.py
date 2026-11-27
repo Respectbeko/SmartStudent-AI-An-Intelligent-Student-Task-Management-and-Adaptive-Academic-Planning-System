@@ -28,7 +28,7 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(engine: Eng
     assert set(inspect(engine).get_table_names()) == {
         "alembic_version", "students", "tasks", "proposed_tasks", "availabilities", "documents",
         "conversations", "chat_messages", "study_plans", "study_sessions", "study_plan_unscheduled",
-        "jobs",
+        "jobs", "chat_citations", "task_extractions", "pending_document_deletions",
     }
     with engine.connect() as connection:
         diff = compare_metadata(

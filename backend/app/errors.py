@@ -34,6 +34,8 @@ FIELD_LABELS = {
     "client_message_id": "Message id",
     "document_ids": "Documents",
     "document_id": "Document",
+    "question": "Question",
+    "file": "File",
     "text": "Text",
     "estimated_minutes": "Estimated time",
     "start_date": "Start date",

@@ -14,5 +14,9 @@ argon2-cffi==25.1.0
 PyJWT==2.15.1
 # Calls to the AI service. Also what Starlette's test client uses.
 httpx2==2.16.2
+# Document uploads (Sprint 4): multipart parsing (Starlette's parser uses it)
+# and PDF page counts before a file goes to the AI service.
+python-multipart==0.0.34
+pypdf==7.2.0
 # MCP server for the AI service (app/routers/mcp_server.py). mcp 2.x: MCPServer, not FastMCP.
 mcp==2.3.0

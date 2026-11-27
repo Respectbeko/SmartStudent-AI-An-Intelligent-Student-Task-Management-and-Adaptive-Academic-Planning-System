@@ -236,8 +236,9 @@ def test_extract_from_a_document(
     assert status_of(ada, _add_document(engine, "ada@uni.edu", DocumentStatus.FAILED)) == 409
     ready = _add_document(engine, "ada@uni.edu", DocumentStatus.READY)
     assert status_of(bob, ready) == 404  # another student's
-    assert status_of(ada, ready) == 503  # document processing comes in Sprint 4
     assert fake_ai.requests == []
+    # A ready document starts a task_extraction job (Sprint 4, tests/test_documents.py).
+    assert status_of(ada, ready) == 202
 
 
 # --- tasks/proposals/confirm -------------------------------------------------------

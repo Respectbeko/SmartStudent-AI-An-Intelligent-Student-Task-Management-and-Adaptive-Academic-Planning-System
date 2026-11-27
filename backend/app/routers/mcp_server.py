@@ -19,6 +19,9 @@ Agreed on issue #9 (2026-11-25) by Person J, Person Z and Person S:
 
 - Sprint 3 (contract v0.5, decision 7): `get_availability`, also read only,
   gives the student's weekly free times in local time for the planning agents.
+- Sprint 4 ("Backend decisions (Sprint 4)", 10): `list_documents`, read only,
+  lists the student's own documents (metadata only, never file content). The
+  AI may only search documents the backend names in its call or this tool lists.
 - Tool results use the REST API's `Task` JSON, so the AI sees the same field
   names and lower-case enum values as the app.
 - Tool errors (unknown student or task, bad filter) come back as MCP tool
@@ -30,6 +33,7 @@ import json
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -43,9 +47,11 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings
-from app.models import Availability, Student, Task, TaskStatus
+from app.documents import is_stale
+from app.models import Availability, Document, DocumentStatus, Student, Task, TaskStatus
 from app.planner import DEFAULT_DAY
 from app.schemas import AvailabilitySlot, TaskResponse, Weekday
+from app.schemas.document import DocumentResponse
 
 MCP_PATH = "/mcp"  # mounted under /internal/v1 → /internal/v1/mcp
 
@@ -127,7 +133,8 @@ def create_mcp_server(open_session: SessionFactory, settings: Settings) -> MCPSe
         # HTTP request of the whole backend.
         log_level="WARNING",
         instructions=(
-            "Read-only tools for the student's tasks and weekly free times. You can't"
+            "Read-only tools for the student's tasks, weekly free times and uploaded"
+            " documents (metadata only). You can't"
             " create, change or delete anything here: suggest new tasks in your answer's"
             " proposals, and describe changes in your reply. Dates are YYYY-MM-DD; task"
             " times are ISO-8601 in UTC; free times are local HH:MM in the student's zone."
@@ -217,6 +224,34 @@ def create_mcp_server(open_session: SessionFactory, settings: Settings) -> MCPSe
                 "uses_default": not slots,
                 "default_day": {"start_time": f"{start:%H:%M}", "end_time": f"{end:%H:%M}"},
             }
+
+    @server.tool(annotations=read_only)
+    def list_documents(
+        ctx: Context,
+        status: Annotated[
+            DocumentStatus | None,
+            Field(description="Only documents with this status (processing, ready or failed)."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """The student's uploaded documents, newest first: id, filename,
+        content_type, status, page_count and uploaded_at. Only `ready` documents
+        can be searched. No file content is returned."""
+        fields = {"id", "filename", "content_type", "status", "page_count", "uploaded_at"}
+        with caller(ctx) as (session, student):
+            rows = session.scalars(
+                select(Document)
+                .where(Document.student_id == student.id)
+                .order_by(Document.uploaded_at.desc(), Document.id.desc())
+            ).all()
+            now = datetime.now(timezone.utc)
+            documents = []
+            for row in rows:
+                shown = DocumentResponse.model_validate(row).model_dump(mode="json", include=fields)
+                if is_stale(row, now, settings):  # reported as failed, like the REST API
+                    shown["status"] = DocumentStatus.FAILED.value
+                if status is None or shown["status"] == status.value:
+                    documents.append(shown)
+            return {"documents": documents, "total": len(documents)}
 
     return server
 

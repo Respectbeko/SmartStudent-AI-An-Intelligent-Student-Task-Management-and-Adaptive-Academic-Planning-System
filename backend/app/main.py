@@ -7,21 +7,27 @@ The schema is managed by Alembic (`alembic upgrade head`), not created at
 startup, so the app starts (and `health` answers) without touching the database.
 """
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import APIRouter, FastAPI
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.ai_client import AIClient
 from app.clock import Clock, system_clock
 from app.config import Settings, get_settings
 from app.database import get_session_factory
+from app.documents import DocumentProcessor, retry_deletions
 from app.errors import install_error_handlers
-from app.routers import auth, availability, chat, study_plans, tasks
+from app.routers import auth, availability, chat, documents, study_plans, tasks
 from app.routers.mcp_server import create_mcp_app, create_mcp_server
 
 VERSION = "0.4.0"
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -40,11 +46,28 @@ def create_app(
     mcp_server = create_mcp_server(open_session, settings)
     mcp_app = create_mcp_app(mcp_server, settings)
 
+    async def retry_document_deletions() -> None:
+        # Deleted documents whose chunks the AI service hasn't deleted yet.
+        while True:
+            await asyncio.sleep(settings.DOCUMENT_DELETE_RETRY_SECONDS)
+            try:
+                await run_in_threadpool(
+                    retry_deletions, open_session, app.state.ai_client, app.state.clock
+                )
+            except Exception:
+                logger.exception("retrying document deletions failed")
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        # The MCP transport needs its task group running while the app serves.
-        async with mcp_server.session_manager.run():
-            yield
+        retries = asyncio.create_task(retry_document_deletions())
+        try:
+            # The MCP transport needs its task group running while the app serves.
+            async with mcp_server.session_manager.run():
+                yield
+        finally:
+            retries.cancel()
+            with suppress(asyncio.CancelledError):
+                await retries
 
     app = FastAPI(
         lifespan=lifespan,
@@ -60,6 +83,10 @@ def create_app(
     # Sessions outside a request: the MCP tools and background jobs.
     app.state.open_session = open_session
     app.state.clock = clock or system_clock
+    # Uploaded documents, one at a time, in a background thread.
+    app.state.documents = DocumentProcessor(
+        open_session, lambda: app.state.ai_client, settings, lambda: app.state.clock
+    )
     install_error_handlers(app)
 
     api = APIRouter(prefix=prefix)
@@ -76,6 +103,8 @@ def create_app(
     api.include_router(availability.router)
     api.include_router(study_plans.router)
     api.include_router(study_plans.jobs_router)
+    api.include_router(documents.router)
+    api.include_router(documents.assistant_router)
     app.include_router(api)
     # Backend ⇄ AI service only (internal key), not part of the app's API.
     app.mount("/internal/v1", mcp_app)

@@ -28,6 +28,32 @@ Interface agreed on issue #9 (2026-11-25):
     backend's scheduler (app/planner.py) places the sessions and enforces the
     rules, and plans without it when this call fails.
 
+Documents (Sprint 4, contract "Backend decisions (Sprint 4)", proposed to Person Z
+as open question 6; his design docs on `main` follow them):
+
+    POST {AI_SERVICE_URL}/internal/v1/documents      (same headers; multipart:
+    file, document_id, filename, content_type)
+    → 200 {"page_count": 12 | null, "warnings": []}
+    → 422 {"error_message": "…"} for a file it can't read (shown to the student)
+
+    DELETE {AI_SERVICE_URL}/internal/v1/documents/{document_id}
+    → 204 (also for an id it doesn't know)
+
+    POST {AI_SERVICE_URL}/internal/v1/ask             (same headers)
+    {"student_id", "question", "document_ids", "timezone", "current_time_utc"}
+    → 200 {"status": "answered" | "insufficient_evidence", "answer",
+           "citations": [{"document_id", "page", "location", "excerpt"}], "warnings"}
+
+    `chat` sends `document_ids` as an explicit list of the student's ready
+    documents, never null; `extract-tasks` takes `document_id` instead of
+    `message` for a document (the AI service reads its own chunks).
+
+Citations are untrusted too (decisions 7 and 11): one outside the documents
+sent is dropped, `document_name` comes from the backend's database, `page`
+must be within 1 and the document's `page_count`, `excerpt` and `location`
+are cut to 500 and 200 characters, and web sources are dropped until their
+shape is agreed.
+
 The AI service passes X-Student-ID and X-Timezone on to the backend's MCP tools,
 so the model never chooses whose data it reads.
 
@@ -43,8 +69,9 @@ import re
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Annotated, Any, TypeVar
 from zoneinfo import ZoneInfo
 
@@ -63,6 +90,8 @@ logger = logging.getLogger(__name__)
 EXTRACT_PATH = "/internal/v1/extract-tasks"
 CHAT_PATH = "/internal/v1/chat"
 PLAN_ADVICE_PATH = "/internal/v1/plan-advice"
+DOCUMENTS_PATH = "/internal/v1/documents"
+ASK_PATH = "/internal/v1/ask"
 RATIONALE_MAX = 300
 SUMMARY_MAX = 1000
 # A reply longer than this is cut (the app shows plain text).
@@ -75,6 +104,11 @@ MAX_PROPOSALS = 50
 MAX_WARNINGS = 10
 WARNING_MAX = 300
 EVIDENCE_MAX = 2000
+# Citations (contract "Backend decisions (Sprint 4)", 7).
+MAX_CITATIONS = 20
+EXCERPT_MAX = 500
+LOCATION_MAX = 200
+DOCUMENT_ERROR_MAX = 300
 
 E = TypeVar("E", TaskPriority, TaskCategory)
 
@@ -115,10 +149,57 @@ class ChatTurn:
 
 
 @dataclass(frozen=True)
+class SourceDocument:
+    """A document the AI may use, as the backend knows it."""
+
+    id: uuid.UUID
+    name: str
+    page_count: int | None
+
+
+@dataclass(frozen=True)
+class Citation:
+    document_id: uuid.UUID
+    document_name: str
+    page: int | None
+    location: str | None
+    excerpt: str
+
+
+@dataclass(frozen=True)
 class ChatAnswer:
     content: str
     tasks: list[ExtractedTask]
     warnings: list[str]
+    citations: list[Citation] = field(default_factory=list)
+
+
+ANSWERED = "answered"
+INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+
+
+@dataclass(frozen=True)
+class Answer:
+    """`assistant/ask`. `answer` is None and `citations` empty unless answered."""
+
+    status: str
+    answer: str | None
+    citations: list[Citation]
+
+
+NO_EVIDENCE = Answer(status=INSUFFICIENT_EVIDENCE, answer=None, citations=[])
+
+
+@dataclass(frozen=True)
+class Ingested:
+    """The AI service's answer to a processed document."""
+
+    page_count: int | None
+    warnings: list[str]
+
+
+class DocumentRejected(Exception):
+    """The AI service can't read the file. `str(error)` is safe to show to the student."""
 
 
 class _AIProposal(BaseModel):
@@ -213,10 +294,11 @@ def parse_extraction(body: Any, zone: ZoneInfo) -> Extraction:
     return _parse_proposals(body, zone)
 
 
-def parse_chat_answer(body: Any, zone: ZoneInfo) -> ChatAnswer:
-    """The chat answer: text plus proposals checked exactly like extract-tasks.
-
-    Citations are ignored until documents exist (Sprint 4); the contract's
+def parse_chat_answer(
+    body: Any, zone: ZoneInfo, documents: list[SourceDocument] | None = None
+) -> ChatAnswer:
+    """The chat answer: text plus proposals checked exactly like extract-tasks,
+    and citations checked against `documents` (the ones sent). The contract's
     ChatMessage has no warnings, so they are only logged.
     """
     if not isinstance(body, dict):
@@ -231,7 +313,103 @@ def parse_chat_answer(body: Any, zone: ZoneInfo) -> ChatAnswer:
         content=content.strip()[:REPLY_MAX].strip(),
         tasks=extraction.tasks,
         warnings=extraction.warnings,
+        citations=clean_citations(body.get("citations"), documents or []),
     )
+
+
+def _page(value: Any, page_count: int | None) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if page_count is None or not 1 <= value <= page_count:
+        return None
+    return value
+
+
+def clean_citations(raw: Any, documents: list[SourceDocument]) -> list[Citation]:
+    """The citations that point to one of `documents`, checked and cut
+    (decisions 7 and 11). Anything else is dropped, never an error."""
+    if not isinstance(raw, list):
+        return []
+    known = {document.id: document for document in documents}
+    citations: list[Citation] = []
+    seen: set[tuple[object, ...]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        # Web sources wait until their shape is agreed (open question 1).
+        if item.get("source", "document") not in (None, "document"):
+            continue
+        try:
+            document_id = uuid.UUID(str(item.get("document_id", "")).strip())
+        except ValueError:
+            continue
+        document = known.get(document_id)
+        if document is None:
+            continue
+        excerpt = item.get("excerpt")
+        excerpt = _text(excerpt, EXCERPT_MAX) if isinstance(excerpt, str) else None
+        if excerpt is None:
+            continue
+        location = item.get("location")
+        location = _text(location, LOCATION_MAX, one_line=True) if isinstance(location, str) else None
+        citation = Citation(
+            document_id=document.id,
+            document_name=document.name,
+            page=_page(item.get("page"), document.page_count),
+            location=location,
+            excerpt=excerpt,
+        )
+        key = (citation.document_id, citation.page, citation.location, citation.excerpt)
+        if key in seen:
+            continue
+        seen.add(key)
+        citations.append(citation)
+        if len(citations) == MAX_CITATIONS:
+            break
+    return citations
+
+
+def parse_answer(body: Any, documents: list[SourceDocument]) -> Answer:
+    """The `ask` answer. An `answered` reply without text or without a valid
+    citation left becomes `insufficient_evidence` (decision 8). Raises
+    AIServiceError for an unusable answer."""
+    if not isinstance(body, dict):
+        raise AIServiceError("answer is not an object")
+    status = body.get("status")
+    if status == INSUFFICIENT_EVIDENCE:
+        return NO_EVIDENCE
+    if status != ANSWERED:
+        raise AIServiceError("unknown answer status")
+    answer = body.get("answer")
+    answer = _text(answer, REPLY_MAX) if isinstance(answer, str) else None
+    citations = clean_citations(body.get("citations"), documents)
+    if answer is None or not citations:
+        return NO_EVIDENCE
+    return Answer(status=ANSWERED, answer=answer, citations=citations)
+
+
+def parse_ingested(body: Any) -> Ingested:
+    if not isinstance(body, dict):
+        raise AIServiceError("answer is not an object")
+    page_count = body.get("page_count")
+    if isinstance(page_count, bool) or not isinstance(page_count, int) or page_count < 1:
+        page_count = None
+    raw_warnings = body.get("warnings")
+    warnings = (
+        [w for item in raw_warnings if isinstance(item, str) and (w := _text(item, WARNING_MAX, one_line=True))]
+        if isinstance(raw_warnings, list)
+        else []
+    )
+    return Ingested(page_count=page_count, warnings=warnings[:MAX_WARNINGS])
+
+
+def _rejection_message(response: "httpx2.Response") -> str | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    message = body.get("error_message") if isinstance(body, dict) else None
+    return _text(message, DOCUMENT_ERROR_MAX, one_line=True) if isinstance(message, str) else None
 
 
 def _parse_proposals(body: dict[str, Any], zone: ZoneInfo) -> Extraction:
@@ -335,6 +513,13 @@ def parse_plan_advice(body: Any, known_ids: set[uuid.UUID]) -> PlanAdvice:
     return PlanAdvice(tasks=advice, summary=summary)
 
 
+def _json(response: "httpx2.Response") -> Any:
+    try:
+        return response.json()
+    except ValueError as error:
+        raise AIServiceError("answer is not JSON") from error
+
+
 def _utc_iso(instant: datetime) -> str:
     return instant.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -349,12 +534,16 @@ class AIClient:
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         max_concurrent_calls: int = 8,
         plan_advice_timeout: float = 60,
+        document_timeout: float = 600,
+        document_extract_timeout: float = 600,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._slots = threading.BoundedSemaphore(max_concurrent_calls)
         self._api_key = api_key
         self._timeout = timeout
         self._plan_advice_timeout = plan_advice_timeout
+        self._document_timeout = document_timeout
+        self._document_extract_timeout = document_extract_timeout
         self._transport = transport
         self._clock = clock
 
@@ -366,6 +555,8 @@ class AIClient:
             settings.AI_TIMEOUT_SECONDS,
             max_concurrent_calls=settings.AI_MAX_CONCURRENT_CALLS,
             plan_advice_timeout=settings.AI_PLAN_ADVICE_TIMEOUT_SECONDS,
+            document_timeout=settings.AI_DOCUMENT_TIMEOUT_SECONDS,
+            document_extract_timeout=settings.AI_DOCUMENT_EXTRACT_TIMEOUT_SECONDS,
         )
 
     def _post(
@@ -375,36 +566,39 @@ class AIClient:
         student_id: uuid.UUID,
         zone: ZoneInfo,
         timeout: float | None = None,
+        *,
+        limited: bool = True,
     ) -> Any:
-        if not self._slots.acquire(blocking=False):
+        """POST a JSON body and return the JSON answer. `limited` calls count
+        towards AI_MAX_CONCURRENT_CALLS (the app's waiting requests); the
+        background work (documents, extraction jobs) runs outside that limit."""
+        if limited and not self._slots.acquire(blocking=False):
             raise AIServiceError("too many calls at once")
         try:
-            return self._send(path, body, student_id, zone, timeout or self._timeout)
+            response = self._request("POST", path, student_id, zone, timeout or self._timeout, json=body)
         finally:
-            self._slots.release()
+            if limited:
+                self._slots.release()
+        if response.status_code != 200:
+            raise AIServiceError(f"answered {response.status_code}")
+        return _json(response)
 
-    def _send(
-        self, path: str, body: dict[str, Any], student_id: uuid.UUID, zone: ZoneInfo, timeout: float
-    ) -> Any:
+    def _request(
+        self, method: str, path: str, student_id: uuid.UUID, zone: ZoneInfo | None, timeout: float, **kwargs: Any
+    ) -> "httpx2.Response":
         headers = {
             "X-Internal-API-Key": self._api_key,
             # Passed on by the AI service to the backend's MCP tools (issue #9).
             "X-Student-ID": str(student_id),
-            "X-Timezone": zone.key or "UTC",
+            "X-Timezone": (zone.key if zone is not None else None) or "UTC",
         }
         try:
             with httpx2.Client(transport=self._transport, timeout=timeout) as client:
-                response = client.post(self._base_url + path, json=body, headers=headers)
+                return client.request(method, self._base_url + path, headers=headers, **kwargs)
         except httpx2.TimeoutException as error:
             raise AIServiceError("timed out") from error
         except httpx2.HTTPError as error:
             raise AIServiceError(f"request failed: {type(error).__name__}") from error
-        if response.status_code != 200:
-            raise AIServiceError(f"answered {response.status_code}")
-        try:
-            return response.json()
-        except ValueError as error:
-            raise AIServiceError("answer is not JSON") from error
 
     def extract_tasks(self, *, student_id: uuid.UUID, text: str, zone: ZoneInfo) -> Extraction:
         """Proposed tasks in `text`. The current time and the student's zone let
@@ -421,6 +615,77 @@ class AIClient:
             logger.warning("AI service: extract-tasks failed (%s)", error.reason)
             raise
 
+    def extract_tasks_from_document(
+        self, *, student_id: uuid.UUID, document_id: uuid.UUID, zone: ZoneInfo
+    ) -> Extraction:
+        """Proposed tasks in one of the student's ready documents (contract
+        decision 9). The AI service reads its own chunks of it; this runs in a
+        job, so it may take up to AI_DOCUMENT_EXTRACT_TIMEOUT_SECONDS."""
+        body = {
+            "student_id": str(student_id),
+            "document_id": str(document_id),
+            "timezone": zone.key or "UTC",
+            "current_time_utc": _utc_iso(self._clock()),
+        }
+        try:
+            raw = self._post(
+                EXTRACT_PATH, body, student_id, zone, self._document_extract_timeout, limited=False
+            )
+            return parse_extraction(raw, zone)
+        except AIServiceError as error:
+            logger.warning("AI service: extract-tasks for a document failed (%s)", error.reason)
+            raise
+
+    def ingest_document(
+        self, *, student_id: uuid.UUID, document_id: uuid.UUID, filename: str, content_type: str, path: Path
+    ) -> Ingested:
+        """Sends a stored file to the AI service for extraction, chunking and
+        embeddings. Raises DocumentRejected for a file it can't read, and
+        AIServiceError for anything else (down, slow, an error, an odd answer)."""
+        data = {"document_id": str(document_id), "filename": filename, "content_type": content_type}
+        with path.open("rb") as file:
+            response = self._request(
+                "POST",
+                DOCUMENTS_PATH,
+                student_id,
+                None,
+                self._document_timeout,
+                data=data,
+                files={"file": (filename, file, content_type)},
+            )
+        if response.status_code == 422:
+            message = _rejection_message(response)
+            if message is not None:
+                raise DocumentRejected(message)
+        if response.status_code != 200:
+            logger.warning("AI service: documents answered %d", response.status_code)
+            raise AIServiceError(f"answered {response.status_code}")
+        return parse_ingested(_json(response))
+
+    def delete_document(self, *, student_id: uuid.UUID, document_id: uuid.UUID) -> None:
+        """Asks the AI service to delete a document's chunks. `404` counts as
+        done; anything else that isn't `2xx` raises AIServiceError (retried later)."""
+        response = self._request("DELETE", f"{DOCUMENTS_PATH}/{document_id}", student_id, None, self._timeout)
+        if response.status_code not in (200, 202, 204, 404):
+            raise AIServiceError(f"answered {response.status_code}")
+
+    def ask(
+        self, *, student_id: uuid.UUID, question: str, documents: list[SourceDocument], zone: ZoneInfo
+    ) -> Answer:
+        """An answer from the student's documents (`assistant/ask`), with checked citations."""
+        body = {
+            "student_id": str(student_id),
+            "question": question,
+            "document_ids": [str(document.id) for document in documents],
+            "timezone": zone.key or "UTC",
+            "current_time_utc": _utc_iso(self._clock()),
+        }
+        try:
+            return parse_answer(self._post(ASK_PATH, body, student_id, zone), documents)
+        except AIServiceError as error:
+            logger.warning("AI service: ask failed (%s)", error.reason)
+            raise
+
     def chat(
         self,
         *,
@@ -428,22 +693,23 @@ class AIClient:
         conversation_id: uuid.UUID,
         message: str,
         history: list[ChatTurn],
-        document_ids: list[uuid.UUID] | None,
+        documents: list[SourceDocument],
         zone: ZoneInfo,
     ) -> ChatAnswer:
         """The assistant's answer to `message`. `history` is the conversation so
-        far, oldest first; the AI service stores nothing itself."""
+        far, oldest first; the AI service stores nothing itself. `documents` are
+        the ones it may search (always an explicit list, decision 7)."""
         body = {
             "student_id": str(student_id),
             "conversation_id": str(conversation_id),
             "message": message,
             "history": [{"role": turn.role, "content": turn.content} for turn in history],
-            "document_ids": None if document_ids is None else [str(i) for i in document_ids],
+            "document_ids": [str(document.id) for document in documents],
             "timezone": zone.key or "UTC",
             "current_time_utc": _utc_iso(self._clock()),
         }
         try:
-            answer = parse_chat_answer(self._post(CHAT_PATH, body, student_id, zone), zone)
+            answer = parse_chat_answer(self._post(CHAT_PATH, body, student_id, zone), zone, documents)
         except AIServiceError as error:
             logger.warning("AI service: chat failed (%s)", error.reason)
             raise

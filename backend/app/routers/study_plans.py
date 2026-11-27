@@ -22,6 +22,8 @@ from app.models import Job, JobStatus, StudyPlan, StudyPlanStatus, Student, Task
 from app.schemas import JobResponse, StudyPlanGenerateRequest, StudyPlanResponse
 from app.security import AppSettings, CurrentStudent
 from app.study_planning import JOB_TYPE, OPEN_STATUSES, PLAN_FAILED, PlanRequest, open_tasks_query, run_study_plan_job
+from app.task_extraction import EXTRACTION_FAILED
+from app.task_extraction import JOB_TYPE as EXTRACTION_JOB
 from app.timezones import RequestZone
 
 router = APIRouter(prefix="/study-plans", tags=["Study plans"])
@@ -209,12 +211,22 @@ def discard_plan(plan_id: str, student: CurrentStudent, db: DbSession) -> Respon
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _stale_after(job: Job, settings: Settings) -> tuple[timedelta, str]:
+    """How long a job may stay queued or running, and the message when it took longer."""
+    if job.type == EXTRACTION_JOB:
+        # The AI may take AI_DOCUMENT_EXTRACT_TIMEOUT_SECONDS for a document.
+        minutes = max(settings.JOB_STALE_MINUTES, settings.AI_DOCUMENT_EXTRACT_TIMEOUT_SECONDS / 60 + 5)
+        return timedelta(minutes=minutes), EXTRACTION_FAILED
+    return timedelta(minutes=settings.JOB_STALE_MINUTES), PLAN_FAILED
+
+
 @jobs_router.get("/{job_id}", response_model=JobResponse)
 def get_job(job_id: str, student: CurrentStudent, db: DbSession, settings: AppSettings, clock: AppClock) -> Job:
     """`404` for an unknown, another student's, or finished-and-expired job.
 
-    A job still queued or running after JOB_STALE_MINUTES (e.g. the server
-    restarted while it ran) is reported as failed, so the app stops waiting."""
+    A job still queued or running after JOB_STALE_MINUTES (a document
+    extraction: its AI timeout plus 5 minutes), e.g. because the server
+    restarted while it ran, is reported as failed, so the app stops waiting."""
     parsed = _parse_id(job_id)
     job = None
     if parsed is not None:
@@ -225,9 +237,10 @@ def get_job(job_id: str, student: CurrentStudent, db: DbSession, settings: AppSe
     finished = job.status in (JobStatus.SUCCEEDED, JobStatus.FAILED)
     if finished and job.updated_at <= now - timedelta(hours=settings.JOB_TTL_HOURS):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=JOB_NOT_FOUND)
-    if not finished and job.updated_at <= now - timedelta(minutes=settings.JOB_STALE_MINUTES):
+    stale_after, stale_message = _stale_after(job, settings)
+    if not finished and job.updated_at <= now - stale_after:
         job.status = JobStatus.FAILED
-        job.error_message = PLAN_FAILED
+        job.error_message = stale_message
         job.updated_at = now
         db.commit()
     return job

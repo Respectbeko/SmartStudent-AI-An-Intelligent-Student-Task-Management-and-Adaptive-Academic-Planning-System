@@ -101,7 +101,7 @@ def test_an_unknown_student_is_a_tool_error(api: TestClient) -> None:
 def test_only_the_agreed_tools_exist_and_none_takes_an_identity(api: TestClient, ada_id: str) -> None:
     tools = rpc(api, mcp_headers(ada_id), "tools/list", {})["tools"]
 
-    assert {tool["name"] for tool in tools} == {"list_tasks", "get_task", "get_availability"}
+    assert {tool["name"] for tool in tools} == {"list_tasks", "get_task", "get_availability", "list_documents"}
     for tool in tools:
         arguments = set(tool["inputSchema"].get("properties", {}))
         assert not arguments & {"student_id", "timezone", "timezone_str", "ctx"}, tool["name"]

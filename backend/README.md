@@ -1,8 +1,8 @@
 # SmartStudent AI backend
 
-FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (v0.4; the Sprint 3 parts follow the v0.5 draft and its "Backend decisions (v0.5)").
+FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (v0.4; the Sprint 3 parts follow the v0.5 draft and its "Backend decisions (v0.5)", the Sprint 4 parts its "Backend decisions (Sprint 4)").
 
-**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, chat, and the MCP server for the AI service. **Sprint 3** adds study plans (generated in a job, confirmed by the student), jobs, the student's weekly free times, the optional `estimated_minutes` on tasks, and the read-only MCP tool `get_availability`.
+**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, chat, and the MCP server for the AI service. **Sprint 3** adds study plans (generated in a job, confirmed by the student), jobs, the student's weekly free times, the optional `estimated_minutes` on tasks, and the read-only MCP tool `get_availability`. **Sprint 4** adds documents (upload, processing through the AI service, delete), `assistant/ask` with checked citations, citations in chat replies, task extraction from a document as a job, and the read-only MCP tool `list_documents`.
 
 ## Endpoints (under `/api/v1`)
 
@@ -15,17 +15,22 @@ FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the An
 | GET | `tasks?status=&course=` | The student's tasks by `due_at`, no deadline last. |
 | POST | `tasks` | `201` Task. |
 | GET / PATCH / DELETE | `tasks/{id}` | `404` for unknown, malformed or another student's ids. DELETE is `204`. |
-| POST | `tasks/extract` | `{"text"}` → the AI service → stored proposals (24 h). `{"document_id"}`: `404`/`409`, and `503` for a ready document until Sprint 4. `503` whenever the AI service fails. |
+| POST | `tasks/extract` | `{"text"}` → the AI service → `200` with stored proposals (24 h); `503` whenever the AI service fails. `{"document_id"}` → `202` Job (`task_extraction`) · `404` unknown or another student's · `409` not `ready`. |
+| GET | `tasks/extract/{id}` | The result of a finished `task_extraction` job (its `result_id`): `{"proposed_tasks", "warnings"}`, each proposal with `source_document_id`, for 24 h · `404` unknown, expired or another student's. |
 | POST | `chat/messages` | `{"message", "conversation_id"?, "document_ids"?, "client_message_id"?}` → the AI service → `200 {"conversation_id", "reply"}`. `404` unknown, malformed, another student's or expired conversation (7 days without a message) · `409` another message of the conversation is being answered · `422` message blank or over 2000 characters · `503` the AI failed (nothing is saved). A repeated `client_message_id` gets the stored reply without a new AI call. |
 | GET | `chat/conversations/{id}/messages` | The conversation oldest first, each reply with its proposed tasks. `404` as above. |
 | POST | `tasks/proposals/confirm` | The student's edited fields, all or nothing: `404` unknown or not theirs, `409` already added, `410` expired. `201` with the tasks in request order. |
 | GET / PUT | `availability` | The weekly free times `{"slots": [{"day", "start_time", "end_time"}]}` in local `HH:MM`, Monday first. PUT replaces all of them · `422` bad time, end not after start, under 15 minutes, overlap, more than 6 a day. |
 | POST | `study-plans/generate` | `{"start_date", "end_date", "daily_study_minutes"?, "task_ids"?}` → `202` Job (`study_plan_generation`). `422` start before today (in `X-Timezone`), end before start, over 14 days, daily minutes not 30–720, `task_ids` empty, over 100, unknown, another student's or done, or no open tasks at all. Never `503`: without the AI the backend plans alone. |
-| GET | `jobs/{id}` | `200` Job (`queued`, `running`, `succeeded` or `failed`); on success `result_id` is the plan. `404` unknown, another student's, or 24 h after it finished. A job queued or running for over 10 minutes is reported as failed. |
+| GET | `jobs/{id}` | `200` Job (`queued`, `running`, `succeeded` or `failed`); on success `result_id` is the plan (`study_plan_generation`) or the extraction (`task_extraction`). `404` unknown, another student's, or 24 h after it finished. A job queued or running for over 10 minutes (a `task_extraction` job: 15) is reported as failed. |
 | GET | `study-plans/{id}` | `200` StudyPlan · `404` unknown or another student's · `410` a proposed plan older than 24 h. |
 | GET | `study-plans/current` | The confirmed plan · `404` if there is none (never a proposed plan). |
 | POST | `study-plans/{id}/confirm` | `200` confirmed plan; it replaces (deletes) the previous confirmed plan · `404` · `409` already confirmed · `410` expired. |
 | DELETE | `study-plans/{id}` | `204` discards a proposed plan (also an expired one) · `404` · `409` for the confirmed plan. |
+| POST | `documents` | multipart, one part `file` (PDF, DOCX, XLSX, PNG, JPEG) → `202` Document `processing` · `409` 50 documents already · `413` over 10 MB · `415` unsupported type, content not matching the part's type, or a DOCX/XLSX unpacking to over 100 MB · `422` no `file` part. |
+| GET | `documents` | The student's documents, newest first. |
+| GET / DELETE | `documents/{id}` | The app polls GET until `ready` or `failed`. DELETE is `204`, also while processing. `404` unknown, malformed or another student's. |
+| POST | `assistant/ask` | `{"question", "document_ids"?}` (null: all ready documents) → `200 {"status": "answered" \| "insufficient_evidence", "answer", "citations"}` · `404`/`409` for `document_ids` · `422` question blank or over 2000 characters · `503` the AI failed. Nothing is stored. |
 
 Every endpoint except `health`, `auth/register` and `auth/login` needs `Authorization: Bearer <token>`; a missing, invalid or expired token (or one of a deleted account) is `401`, never `403`.
 
@@ -42,6 +47,7 @@ The AI service's MCP client reads the student's tasks over MCP streamable HTTP a
 | `list_tasks(status?, course?, limit?)` | The student's tasks in the REST `Task` shape, soonest deadline first, plus `total`. |
 | `get_task(task_id)` | One of the student's tasks. Another student's or an unknown id is the same tool error. |
 | `get_availability()` | Sprint 3: the student's weekly free times in local `HH:MM`, plus `uses_default` and the default day (09:00–21:00) used when there are none. |
+| `list_documents(status?)` | Sprint 4: the student's documents, newest first: `id`, `filename`, `content_type`, `status`, `page_count`, `uploaded_at`, plus `total`. Metadata only, never file content. |
 
 All are read only. There are no tools that create, change or delete anything: new tasks come back as proposals in the AI service's answer (`extract-tasks`, later `chat`), which the backend stores and the student confirms in the app; changes and deletes are only suggested in the reply text.
 
@@ -54,7 +60,7 @@ No tool takes a `student_id` argument, so a prompt injection can't make the mode
 
 ### Chat
 
-`chat/messages` calls `POST {AI_SERVICE_URL}/internal/v1/chat` with `{"student_id", "conversation_id", "message", "history", "document_ids", "timezone", "current_time_utc"}` and reads `{"content", "proposals", "citations", "warnings"}` (agreed on issue #9). Both AI calls also send `X-Student-ID` and `X-Timezone`, which the AI service passes on to the MCP tools. `history` is the conversation's last `CHAT_HISTORY_MESSAGES` (10) messages, oldest first; the AI service stores nothing. Proposals are checked like `extract-tasks` and stored for 24 h, linked to the reply. Citations stay `[]` until documents exist (Sprint 4), and warnings are only logged. A reply without text and without proposals gets a fallback text. The student's message and the reply are stored together, only after the AI answered.
+`chat/messages` calls `POST {AI_SERVICE_URL}/internal/v1/chat` with `{"student_id", "conversation_id", "message", "history", "document_ids", "timezone", "current_time_utc"}` and reads `{"content", "proposals", "citations", "warnings"}` (agreed on issue #9). Both AI calls also send `X-Student-ID` and `X-Timezone`, which the AI service passes on to the MCP tools. `history` is the conversation's last `CHAT_HISTORY_MESSAGES` (10) messages, oldest first; the AI service stores nothing. Proposals are checked like `extract-tasks` and stored for 24 h, linked to the reply. Since Sprint 4 `document_ids` is always an explicit list of the student's ready documents (all of them when the app sends none), and the reply's citations are checked like those of `assistant/ask` and stored with it; warnings are only logged. A reply without text and without proposals gets a fallback text. The student's message and the reply are stored together, only after the AI answered.
 
 ### Study plans (the backend schedules, the AI advises)
 
@@ -79,6 +85,19 @@ What the planner doesn't do (yet), so nobody relies on it:
 - **Short leftovers wait.** No session is shorter than 30 minutes unless the whole task needs less, so a 45-minute task with only 40 free minutes waits for the next free time instead of being split into 30 + 15.
 - **Plans cover at most 14 days** (`PLAN_DAYS_MAX`), starting today or later.
 - **Plan jobs run inside the server process** (FastAPI background tasks, no separate worker). A restart loses a running job; `GET jobs/{id}` then reports it `failed` after `JOB_STALE_MINUTES` (10), and the student generates again. Several backend processes don't share the work.
+
+### Documents (Sprint 4)
+
+Decided in the contract's "Backend decisions (Sprint 4)". Text extraction, chunking, embeddings, retrieval and answers are the AI service's (Person Z); the internal calls below follow his design docs but aren't built on his side yet (open question 6), so until then every upload ends `failed` with "This document couldn't be processed. Please try uploading it again." and `assistant/ask` answers `503` when there are ready documents.
+
+- **Upload** (`app/uploads.py`, `routers/documents.py`): the body is read in pieces and stops at `MAX_FILE_SIZE_BYTES` (10 MB) whatever `Content-Length` says. The real type comes from the first bytes (PDF, PNG, JPEG; DOCX and XLSX as ZIP files with `word/document.xml` or `xl/workbook.xml`) and must match the part's `Content-Type`. The filename keeps only its last path part, without control characters, at most 255 characters (`document` if nothing is left). The file is stored as `UPLOAD_DIR/<document id>` (default `~/.smartstudent/uploads`, outside the repo); the database keeps only metadata.
+- **Processing** (`app/documents.py`): one document at a time per backend, in a background thread. The backend counts a PDF's pages (`page_count`; over 100 → `failed`), rejects damaged and password-protected PDFs and images over about 20 megapixels, then sends the file to `POST {AI_SERVICE_URL}/internal/v1/documents` (multipart `file`, `document_id`, `filename`, `content_type`; the student in `X-Student-ID`), waiting up to `AI_DOCUMENT_TIMEOUT_SECONDS` (600). `200 {"page_count", "warnings"}` makes it `ready` (the AI's `page_count` is used for DOCX only); `422 {"error_message"}` shows that message; anything else is the generic failure. A document still `processing` 15 minutes after upload or after processing started is reported `failed`.
+- **Delete**: the row and the file at once, then `DELETE {AI_SERVICE_URL}/internal/v1/documents/{id}` (`404` counts as done). If the AI service doesn't answer, `pending_document_deletions` keeps the id and the backend retries every `DOCUMENT_DELETE_RETRY_SECONDS` (60). A document deleted while the AI service reads it is deleted there again afterwards. Tasks, proposals and chat citations made from it stay.
+- **Which documents the AI may use**: the backend always sends an explicit list of the student's `ready` documents (`document_ids: null` resolved by the backend). Citations are untrusted: one to a document outside that list, or deleted while the AI answered, is dropped; `document_name` comes from the database; `page` must be within 1 and `page_count`, else `null`; `excerpt` and `location` are cut to 500 and 200 characters; web sources (`"source": "web"`) are dropped until their shape is agreed.
+- **`assistant/ask`** calls `POST {AI_SERVICE_URL}/internal/v1/ask` with `{"student_id", "question", "document_ids", "timezone", "current_time_utc"}` and the chat's 75 s timeout. With no ready documents it answers `insufficient_evidence` without calling the AI. An `answered` reply without text or without a valid citation becomes `insufficient_evidence` (`answer` is then `null`).
+- **Task extraction from a document** (`app/task_extraction.py`): a `task_extraction` job calls `extract-tasks` with `{"student_id", "document_id", "timezone", "current_time_utc"}` (no `message`; the AI service reads its own chunks), waiting up to `AI_DOCUMENT_EXTRACT_TIMEOUT_SECONDS` (600). Proposals get `source_document_id` = the requested document, never one the AI names. A failure ends the job `failed` with a readable `error_message`.
+
+Limitations: processing runs inside the server process (one thread, no separate worker), so a restart leaves documents `processing` until they are reported `failed` and the student uploads again; several backend processes don't share the one-at-a-time rule. Documents aren't re-processed when the AI service changes its model.
 
 ## Setup
 
@@ -126,18 +145,23 @@ backend/
     main.py        create_app(): the FastAPI app, routers under /api/v1
     routers/       auth.py (auth, users/me), tasks.py (tasks, extract, confirm), chat.py (chat),
                    availability.py (free times), study_plans.py (study plans, jobs),
+                   documents.py (documents, assistant/ask),
                    mcp_server.py (MCP tools for the AI service, /internal/v1/mcp)
     study_planning.py  the study_plan_generation job (advice, scheduling, saving)
+    task_extraction.py the task_extraction job (tasks in a document)
+    documents.py   document access rules, the processor, AI-side deletion retries
+    uploads.py     upload checks: size, real type, ZIP size, filename, PDF pages, image size
     planner.py     the scheduler: pure functions that enforce the plan rules
     clock.py       the current time (replaceable in tests)
     security.py    Argon2 passwords, JWT access tokens, get_current_student
-    ai_client.py   the AI service client (extract-tasks, chat, plan-advice) and its answer checks
+    ai_client.py   the AI service client (extract-tasks, chat, plan-advice, documents, ask) and its answer checks
     config.py      Settings from the environment / .env
     errors.py      422 bodies with messages for students
     database.py    engine, sessions (get_db), Base, UTCDateTime
     models.py      Student, Task, ProposedTask, Conversation, ChatMessage, Availability, StudyPlan,
-                   StudySession, UnscheduledTask, Job, Document and the enums
-    schemas/       request and response bodies (user, task, proposal, chat, availability, study_plan)
+                   StudySession, UnscheduledTask, Job, Document, ChatCitation, TaskExtraction,
+                   PendingDocumentDeletion and the enums
+    schemas/       request and response bodies (user, task, proposal, chat, availability, study_plan, document)
     deadlines.py   date-only deadlines and PATCH rules (pure functions)
     timezones.py   X-Timezone header → ZoneInfo (RequestZone dependency)
   migrations/      Alembic; one file per schema change
@@ -156,7 +180,7 @@ backend/
 - **Proposals** (`proposed_tasks`) record `expires_at`, plus `confirmed_at` once they're confirmed, so each one can be confirmed only once. `proposal.is_confirmed` works in Python and in queries.
 - **Tasks** have an optional `estimated_minutes` (`null` or 15–1440, contract v0.5) for the study planner. There is no default: without it the planner estimates from the priority. The migration set the old default of 60 to `null`.
 - **Availability** (`availabilities`): weekly slots, `day_of_week` 0 (Monday) to 6 (the API uses `monday`…`sunday`), with local `"HH:MM"` `start_time` and `end_time` as sent. The database checks the ranges.
-- **Documents** (`documents`): `content_type` is the MIME type, `status` is `processing | ready | failed` (contract values), and there are `page_count` and `error_message`. `file_path` stays server-side.
+- **Documents** (`documents`): `content_type` is the MIME type, `status` is `processing | ready | failed` (contract values), and there are `page_count` and `error_message`. `file_path` (only the stored name, the document id) and the size stay server-side. Another student's document is always `404`.
 - **Errors**: `422` keeps FastAPI's `{"detail": [{"loc", "msg", "type"}]}` shape, because the app joins the `msg` values and shows them. `app/errors.py` writes each `msg` for a student (for example "Password must have at least 8 characters.") and leaves out `input`, so a rejected password is never echoed back. Write `HTTPException` details for students too.
 - **Sign-in** accepts any password up to 1024 characters, so a wrong one always gets `401` ("Wrong email or password" in the app), never a `422`.
 - **Passwords** are hashed with Argon2 (argon2-cffi), which, unlike bcrypt, has no 72-byte limit. Tokens are HS256 JWTs (PyJWT) with `sub`, `iat` and `exp`; a token without `exp` is refused.

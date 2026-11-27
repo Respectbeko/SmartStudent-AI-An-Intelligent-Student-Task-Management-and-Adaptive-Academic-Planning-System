@@ -18,6 +18,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -208,7 +209,8 @@ class ProposedTask(Base):
     category: Mapped[TaskCategory] = mapped_column(
         _enum_column(TaskCategory, "task_category"), default=TaskCategory.OTHER
     )
-    # The foreign key to documents is added once documents are processed (Sprint 4).
+    # No foreign key on purpose: a proposal keeps it after its document is
+    # deleted (contract "Backend decisions (Sprint 4)", 5).
     source_document_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     evidence: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
@@ -221,6 +223,10 @@ class ProposedTask(Base):
     # conversation keeps the proposal until it expires.
     chat_message_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("chat_messages.id", ondelete="SET NULL"), index=True
+    )
+    # The document extraction job's result it belongs to (null for text and chat).
+    extraction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("task_extractions.id", ondelete="SET NULL"), index=True
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
 
@@ -294,6 +300,10 @@ class ChatMessage(Base):
     proposed_tasks: Mapped[list[ProposedTask]] = relationship(
         back_populates="chat_message", order_by="ProposedTask.created_at"
     )
+    # The sources of an assistant reply that relied on the student's documents.
+    citations: Mapped[list["ChatCitation"]] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, order_by="ChatCitation.position"
+    )
 
     __table_args__ = (
         UniqueConstraint("conversation_id", "position", name="uq_chat_messages_position"),
@@ -301,10 +311,24 @@ class ChatMessage(Base):
         UniqueConstraint("student_id", "client_message_id", name="uq_chat_messages_client_message_id"),
     )
 
-    @property
-    def citations(self) -> list[object]:
-        # Citations come with documents (Sprint 4); until then there are none.
-        return []
+
+class ChatCitation(Base):
+    """One source of an assistant reply (contract Citation), checked by the backend."""
+
+    __tablename__ = "chat_citations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("chat_messages.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer)
+    # No foreign key: the reply keeps its sources after a document is deleted,
+    # like proposals keep source_document_id.
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    document_name: Mapped[str] = mapped_column(String(255))
+    page: Mapped[int | None] = mapped_column(Integer)
+    location: Mapped[str | None] = mapped_column(String(200))
+    excerpt: Mapped[str] = mapped_column(Text)
 
 
 class Availability(Base):
@@ -464,6 +488,8 @@ class Document(Base):
     page_count: Mapped[int | None] = mapped_column(Integer)  # null for XLSX and images
     error_message: Mapped[str | None] = mapped_column(Text)  # student-readable, when failed
     uploaded_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+    # When the backend began sending it to the AI service (null while it waits its turn).
+    processing_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     student: Mapped[Student] = relationship(back_populates="documents")
 
@@ -471,3 +497,35 @@ class Document(Base):
         CheckConstraint("file_size_bytes >= 0", name="file_size_not_negative"),
         CheckConstraint("page_count IS NULL OR page_count >= 0", name="page_count_not_negative"),
     )
+
+
+class TaskExtraction(Base):
+    """The result of a `task_extraction` job (contract "Jobs"): its proposals
+    (ProposedTask.extraction_id) and warnings, read with `GET tasks/extract/{id}`
+    until `expires_at`."""
+
+    __tablename__ = "task_extractions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = _student_fk()
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid)  # no foreign key, like proposals
+    warnings: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+    proposed_tasks: Mapped[list[ProposedTask]] = relationship(order_by="ProposedTask.created_at")
+
+
+class PendingDocumentDeletion(Base):
+    """A deleted document whose chunks the AI service hasn't confirmed deleting
+    yet. Retried until it answers (contract "Backend decisions (Sprint 4)", 5).
+
+    No foreign keys: the row must outlive the document and even the student."""
+
+    __tablename__ = "pending_document_deletions"
+
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
