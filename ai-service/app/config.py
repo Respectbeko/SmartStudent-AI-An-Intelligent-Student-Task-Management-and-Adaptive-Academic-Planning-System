@@ -46,3 +46,7 @@ BACKEND_MCP_URL = os.getenv(
 
 # A read-only task lookup should be much faster than a model call.
 MCP_TIMEOUT_SECONDS = _env_seconds("MCP_TIMEOUT_SECONDS", 10.0)
+
+# Planning advice (Sprint 3) must finish before the backend's 60 seconds,
+# so the model call has to fail first.
+PLAN_ADVICE_TIMEOUT_SECONDS = _env_seconds("PLAN_ADVICE_TIMEOUT_SECONDS", 50.0)

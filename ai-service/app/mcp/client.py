@@ -16,7 +16,7 @@ from app.errors import MCPUnavailableError
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_TOOLS = {"list_tasks", "get_task"}
+ALLOWED_TOOLS = {"list_tasks", "get_task", "get_availability"}
 
 T = TypeVar("T")
 
@@ -74,6 +74,53 @@ def validate_task_list(data: object) -> dict:
 
     for task in tasks:
         _validate_task(task)
+
+    return data
+
+
+def _validate_time_of_day(value: object) -> str:
+    """A local wall-clock time such as "09:00"."""
+
+    if not isinstance(value, str) or not value.strip():
+        raise MCPUnavailableError()
+
+    return value
+
+
+def validate_availability(data: object) -> dict:
+    """Check the shape of `get_availability` before it is used.
+
+    The student's weekly free times, or a notice that none are set and the
+    default day is used. A malformed answer is an upstream error, never an
+    empty free-time list: the planner would otherwise schedule nothing.
+    """
+
+    if not isinstance(data, dict):
+        raise MCPUnavailableError()
+
+    slots = data.get("slots")
+
+    if not isinstance(slots, list):
+        raise MCPUnavailableError()
+
+    for slot in slots:
+        if not isinstance(slot, dict):
+            raise MCPUnavailableError()
+
+        for field in ("day", "start_time", "end_time"):
+            if not isinstance(slot.get(field), str) or not slot[field].strip():
+                raise MCPUnavailableError()
+
+    if not isinstance(data.get("uses_default"), bool):
+        raise MCPUnavailableError()
+
+    default_day = data.get("default_day")
+
+    if not isinstance(default_day, dict):
+        raise MCPUnavailableError()
+
+    for field in ("start_time", "end_time"):
+        _validate_time_of_day(default_day.get(field))
 
     return data
 
@@ -203,3 +250,24 @@ async def get_student_task(
         return _validate_task(result.structured_content)
 
     return await _with_session(student_id, timezone, _get_task)
+
+
+async def get_student_availability(
+    student_id: str,
+    timezone: str = "UTC",
+) -> dict:
+    """The student's weekly free times through the backend MCP server."""
+
+    async def _get_availability(session: ClientSession) -> dict:
+        result = await session.call_tool(
+            "get_availability",
+            arguments={},
+        )
+
+        if result.is_error:
+            logger.warning("MCP get_availability returned a tool error.")
+            raise MCPUnavailableError()
+
+        return validate_availability(result.structured_content)
+
+    return await _with_session(student_id, timezone, _get_availability)
