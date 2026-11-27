@@ -5,27 +5,36 @@ import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.AP
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.smartstudent.ai.BuildConfig
 import com.smartstudent.ai.SmartStudentApplication
+import com.smartstudent.ai.data.files.ContentResolverFileReader
+import com.smartstudent.ai.data.files.PickedFileReader
 import com.smartstudent.ai.data.remote.NetworkModule
 import com.smartstudent.ai.data.remote.api.AuthApi
 import com.smartstudent.ai.data.remote.api.AvailabilityApi
 import com.smartstudent.ai.data.remote.api.ChatApi
+import com.smartstudent.ai.data.remote.api.DocumentApi
 import com.smartstudent.ai.data.remote.api.JobApi
 import com.smartstudent.ai.data.remote.api.StudyPlanApi
 import com.smartstudent.ai.data.remote.api.TaskApi
+import com.smartstudent.ai.data.repository.AcademicAssistantRepository
 import com.smartstudent.ai.data.repository.AuthRepository
 import com.smartstudent.ai.data.repository.AvailabilityRepository
 import com.smartstudent.ai.data.repository.ChatRepository
+import com.smartstudent.ai.data.repository.DocumentRepository
 import com.smartstudent.ai.data.repository.FakeAuthRepository
 import com.smartstudent.ai.data.repository.FakeAvailabilityRepository
+import com.smartstudent.ai.data.repository.FakeDocumentRepository
 import com.smartstudent.ai.data.repository.FakeStudyPlanRepository
 import com.smartstudent.ai.data.repository.FakeTaskRepository
+import com.smartstudent.ai.data.repository.NetworkAcademicAssistantRepository
 import com.smartstudent.ai.data.repository.NetworkAuthRepository
 import com.smartstudent.ai.data.repository.NetworkAvailabilityRepository
 import com.smartstudent.ai.data.repository.NetworkChatRepository
+import com.smartstudent.ai.data.repository.NetworkDocumentRepository
 import com.smartstudent.ai.data.repository.NetworkStudyPlanRepository
 import com.smartstudent.ai.data.repository.NetworkTaskRepository
 import com.smartstudent.ai.data.repository.StudyPlanRepository
 import com.smartstudent.ai.data.repository.TaskRepository
+import com.smartstudent.ai.data.repository.UnavailableAcademicAssistantRepository
 import com.smartstudent.ai.data.repository.UnavailableChatRepository
 import com.smartstudent.ai.data.repository.clearTasksOnSignOut
 import com.smartstudent.ai.data.session.DataStoreSessionStore
@@ -46,9 +55,14 @@ interface AppContainer {
     val chatRepository: ChatRepository
     val studyPlanRepository: StudyPlanRepository
     val availabilityRepository: AvailabilityRepository
+    val documentRepository: DocumentRepository
+    val academicAssistantRepository: AcademicAssistantRepository
+    val pickedFileReader: PickedFileReader
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
+    private val appContext: Context = context.applicationContext
+
     /** Lives as long as the process; for work that must outlast a screen (storing the session). */
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -94,6 +108,18 @@ class DefaultAppContainer(context: Context) : AppContainer {
             FakeStudyPlanRepository(taskRepository, availabilityRepository)
         }
     }
+
+    // Without the backend, documents stay on this device and become "ready" after a moment; nothing reads them.
+    override val documentRepository: DocumentRepository by lazy {
+        if (BuildConfig.USE_BACKEND) NetworkDocumentRepository(retrofit.create<DocumentApi>()) else FakeDocumentRepository()
+    }
+
+    // No fake AI answers: without the backend, every question reports "not connected", like the chat.
+    override val academicAssistantRepository: AcademicAssistantRepository by lazy {
+        if (BuildConfig.USE_BACKEND) NetworkAcademicAssistantRepository(retrofit.create<DocumentApi>()) else UnavailableAcademicAssistantRepository()
+    }
+
+    override val pickedFileReader: PickedFileReader by lazy { ContentResolverFileReader(appContext) }
 }
 
 /** Lets ViewModel factories reach the container: `initializer { MyViewModel(appContainer().x) }`. */

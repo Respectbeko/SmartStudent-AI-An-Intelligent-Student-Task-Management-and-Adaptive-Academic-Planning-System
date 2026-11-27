@@ -35,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,6 +43,7 @@ import com.smartstudent.ai.R
 import com.smartstudent.ai.domain.model.AssistantReply
 import com.smartstudent.ai.domain.model.Citation
 import com.smartstudent.ai.domain.model.ProposedTask
+import com.smartstudent.ai.ui.common.CitationRow
 import com.smartstudent.ai.ui.common.MessageView
 import com.smartstudent.ai.ui.common.UserMessage
 import com.smartstudent.ai.ui.common.asString
@@ -225,25 +225,6 @@ private fun ProposalStatus(count: Int, outcome: ProposalOutcome?, onReview: () -
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
-        )
-    }
-}
-
-@Composable
-private fun CitationRow(citation: Citation) {
-    val position = citation.location
-        ?: citation.page?.let { stringResource(R.string.chat_citation_page, it) }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = if (position == null) citation.documentName else stringResource(R.string.chat_citation_label, citation.documentName, position),
-            style = MaterialTheme.typography.labelMedium,
-        )
-        Text(
-            text = citation.excerpt,
-            style = MaterialTheme.typography.bodySmall,
-            fontStyle = FontStyle.Italic,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
         )
     }
 }

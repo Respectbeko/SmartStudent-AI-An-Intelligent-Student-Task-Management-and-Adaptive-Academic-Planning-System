@@ -6,7 +6,7 @@ import com.smartstudent.ai.R
 import kotlinx.serialization.Serializable
 
 /**
- * Type-safe navigation destinations. Add later-sprint screens (study plan, documents, …) here,
+ * Type-safe navigation destinations. Add new screens here,
  * then register them in [SmartStudentNavHost].
  */
 @Serializable
@@ -19,6 +19,8 @@ sealed interface Route {
     @Serializable data object StudyPlan : Route
     @Serializable data object StudyPlanCreate : Route
     @Serializable data object Availability : Route
+    @Serializable data object Documents : Route
+    @Serializable data object AskDocuments : Route
     @Serializable data class TaskDetail(val taskId: String) : Route
 
     /** Create a task when [taskId] is null, otherwise edit it. */
@@ -35,4 +37,5 @@ enum class TopLevelDestination(
     TASKS(Route.Tasks, R.drawable.ic_tasks, R.string.nav_tasks),
     PLAN(Route.StudyPlan, R.drawable.ic_plan, R.string.nav_plan),
     CHAT(Route.Chat, R.drawable.ic_chat, R.string.nav_chat),
+    DOCUMENTS(Route.Documents, R.drawable.ic_documents, R.string.nav_documents),
 }
