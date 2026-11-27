@@ -1,0 +1,48 @@
+from typing import List
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+from app.database import get_db
+from app.models import Student, Availability
+from app.schemas import AvailabilityUpdateRequest, AvailabilityResponse
+from app.security import get_current_student
+
+router = APIRouter(prefix="/availability", tags=["Availability"])
+
+
+@router.get("", response_model=List[AvailabilityResponse])
+def get_availability(
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Availability)
+        .filter(Availability.student_id == current_student.id)
+        .order_by(Availability.day_of_week.asc(), Availability.start_time.asc())
+        .all()
+    )
+
+
+@router.put("", response_model=List[AvailabilityResponse])
+def replace_availability(
+    payload: AvailabilityUpdateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Replaces the student's weekly study availability slots atomically."""
+    db.query(Availability).filter(Availability.student_id == current_student.id).delete()
+
+    new_slots = []
+    for slot in payload.slots:
+        item = Availability(
+            student_id=current_student.id,
+            day_of_week=slot.day_of_week,
+            start_time=slot.start_time,
+            end_time=slot.end_time,
+        )
+        db.add(item)
+        new_slots.append(item)
+
+    db.commit()
+    for item in new_slots:
+        db.refresh(item)
+    return new_slots
