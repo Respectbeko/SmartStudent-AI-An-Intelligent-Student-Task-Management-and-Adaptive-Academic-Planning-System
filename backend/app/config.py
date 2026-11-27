@@ -85,9 +85,13 @@ class Settings(BaseSettings):
     # DOCX and XLSX are ZIP files; more than this unpacked is refused (zip bombs).
     MAX_UNPACKED_BYTES: int = Field(default=100 * 1024 * 1024, ge=1)
     # How long the backend waits for the AI service to process one document,
-    # and when a document still `processing` is reported as failed.
+    # and when a document still `processing` is reported as failed (counted
+    # from when its processing started).
     AI_DOCUMENT_TIMEOUT_SECONDS: float = Field(default=600, gt=0)
     DOCUMENT_STALE_MINUTES: int = Field(default=15, gt=0)
+    # A document still waiting for its turn is reported as failed only after
+    # this long (a safety net: waiting documents are queued again at startup).
+    DOCUMENT_QUEUE_STALE_HOURS: int = Field(default=24, gt=0)
     # A document extraction job waits this long for the AI (contract decision 9).
     AI_DOCUMENT_EXTRACT_TIMEOUT_SECONDS: float = Field(default=600, gt=0)
     # Seconds between retries of the AI service's chunk deletion for deleted documents.
