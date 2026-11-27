@@ -1,9 +1,9 @@
 # SmartStudent AI: API contract (Android ⇄ Backend)
 
-**Status:** v0.4 (2026-11-25), agreed for Sprint 2. v0.3 records Person Z's answers to the v0.2 open questions, v0.3.1 Person J's first answers, and v0.4 the answers in GitHub issues #3 (Person J) and #9 (Person Z), plus the backend decisions from 2026-11-25 (Person S now builds the backend together with Person J; see [Backend decisions](#backend-decisions-v04-2026-11-25)). The document section stays a proposal until Sprint 4, and the web citation shape still needs Person Z. **Draft v0.5 (2026-11-25)** adds the Sprint 3 proposals for study plans and free times, marked "(v0.5 proposal)"; Person S decided the backend side of them on 2026-11-25 (see [Backend decisions (v0.5)](#backend-decisions-v05-2026-11-25)); the planner's AI side still needs Person Z (see [Open questions](#open-questions-v05)). See the [changelog](#changelog).
+**Status:** v0.5 (2026-11-27), agreed for Sprints 3 and 4. It adds study plans, free times and jobs (Sprint 3) and documents and the academic assistant (Sprint 4) to v0.4, which was agreed for Sprint 2. Person J left the backend questions to us, so they were decided in [Backend decisions (v0.5)](#backend-decisions-v05-2026-11-25) and [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26), and both are built. Person Z answered the document questions on issue #9. Still open with Person Z: the plan-advice call, web citations and a few document details (see [Open questions](#open-questions-v05)). The sections stay agreed while those are settled: until then the backend plans without advice and drops web citations. Earlier versions: v0.3 records Person Z's answers to the v0.2 open questions, v0.3.1 Person J's first answers, and v0.4 the answers in issues #3 (Person J) and #9 (Person Z) plus the backend decisions of 2026-11-25. See the [changelog](#changelog).
 **Source of truth on the Android side:** `android/app/src/main/java/com/smartstudent/ai/data/remote/` (`dto/` and `api/`). The tests in `android/app/src/test/.../data/remote/` lock this format, so please raise changes here rather than diverging silently.
 
-Sections marked **Sprint 2** are needed first. Sprint 3 and 4 sections are early proposals and can change.
+All sections are agreed. A change goes into a new contract version with a changelog entry; what is still open is listed under [Open questions](#open-questions-v05).
 
 ## Architecture
 
@@ -195,23 +195,23 @@ Agreed in v0.4:
 - Decided on 2026-11-25 (backend): an assistant reply's `content` may be empty only when it has `proposed_tasks`. If the AI returns neither, the backend sends a short fallback text instead.
 - A course filter for chat isn't planned yet.
 
-## Study plans (Sprint 3, proposal)
+## Study plans (Sprint 3, agreed in v0.5)
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | POST | `study-plans/generate` | `{"start_date": "2026-11-30", "end_date": "2026-12-06", "daily_study_minutes": 120, "task_ids": null}` | `202 Job` of type `study_plan_generation` · `422` for a request outside the limits below, or when there's nothing to plan. If the AI service is unavailable, the backend still makes the plan with its own rules (v0.5, see [Backend decisions](#backend-decisions-v05-2026-11-25)). On success the job's `result_id` is the new plan's id, with `status: "proposed"`. If the planner fails, the job is `failed` with a student-readable `error_message`. |
-| GET | `study-plans/{id}` | | `200 StudyPlan` · `404` unknown or another student's · `410` a proposed plan older than 24 h (v0.5 proposal) |
+| GET | `study-plans/{id}` | | `200 StudyPlan` · `404` unknown or another student's · `410` a proposed plan older than 24 h (v0.5) |
 | GET | `study-plans/current` | | `200 StudyPlan`, the **confirmed** plan in effect · `404` if the student has none (v0.5 proposal: never a proposed plan) |
 | POST | `study-plans/{id}/confirm` | | `200 StudyPlan` with `status: "confirmed"`; it replaces the previous confirmed plan · `404` · `409` if it's already confirmed · `410` expired |
-| DELETE | `study-plans/{id}` | | `204`: discards a **proposed** plan (v0.5 proposal) · `404` · `409` if it's confirmed. The app treats `404` as done. |
+| DELETE | `study-plans/{id}` | | `204`: discards a **proposed** plan (v0.5) · `404` · `409` if it's confirmed. The app treats `404` as done. |
 
 Request rules (v0.5 proposal; the app checks them before sending, the backend answers `422` with a student-readable `detail`):
 - `start_date` is today or later, in the request's `X-Timezone`. `end_date` is on or after `start_date`, and the period covers at most **14 days** (both ends included).
 - `daily_study_minutes` is optional: `null` or left out means no daily limit beyond the free times, otherwise 30–720.
 - `task_ids` is optional: `null` or left out means all of the student's open tasks; otherwise 1–100 ids of the student's own open tasks. Unknown ids are `422`.
-- Sessions are only placed in the student's [free times](#free-times-sprint-3-v05-proposal), in the request's time zone. Without any free times, the planner uses 09:00–21:00 every day.
+- Sessions are only placed in the student's [free times](#free-times-sprint-3-agreed-in-v05), in the request's time zone. Without any free times, the planner uses 09:00–21:00 every day.
 
-Plan rules (v0.5 proposal):
+Plan rules (v0.5):
 - **The AI proposes, the student decides.** A generated plan is `proposed` and changes nothing until it's confirmed. Confirming makes it the student's plan and replaces the previous confirmed one (the backend may keep old plans as history; the app never shows them).
 - A proposed plan expires after **24 hours**, like proposed tasks: `GET` and `confirm` then answer `410`. Unconfirmed proposals can be discarded with `DELETE`.
 - `study-plans/current` returns only the confirmed plan. The app reaches a proposed plan through the job's `result_id` and keeps that id itself, so leaving the screen (or Android ending the app) doesn't lose it.
@@ -241,7 +241,7 @@ Plan rules (v0.5 proposal):
 
 `unscheduled` is part of the scheduling result: open tasks the planner couldn't fit into the window. The app shows them as a warning under the sessions so the student can extend the window, raise the daily minutes or add free times. The app shows the plan day by day, together with the deadlines of the student's open tasks in its period (from `GET tasks`).
 
-## Free times (Sprint 3, v0.5 proposal)
+## Free times (Sprint 3, agreed in v0.5)
 
 The student's weekly free times, which the planner fills with study sessions. They are **local wall-clock times** in the student's time zone (the request's `X-Timezone`), not UTC, so "Monday 09:00–12:00" stays 09:00–12:00 when daylight saving time starts or ends.
 
@@ -288,7 +288,7 @@ v0.4: `tasks/extract` with a `document_id` returns `202 Job` (type `task_extract
 
 Documents keep their own `status` (`processing → ready | failed`) instead of a separate job, because the student already sees each document's state in the document list. If the backend prefers to run document processing through the same job system internally, that's fine, as long as `GET documents/{id}` reflects it.
 
-## Documents and academic assistant (Sprint 4, proposal)
+## Documents and academic assistant (Sprint 4, agreed in v0.5)
 
 | Method | Path | Body | Response |
 |---|---|---|---|
@@ -345,7 +345,7 @@ Images (agreed in v0.3) go through both OCR (text in photos and scans) and a vis
 
 The app shows `location` when it's present, otherwise "p. {page}", otherwise just the document name.
 
-**Web sources (v0.4 proposal, accepted by the backend).** When the student's documents don't hold enough information, the AI may use web sources (Person Z, v0.4), and the student must be able to tell them apart. The backend accepts this shape; Person Z to confirm it in Sprint 4 before the app uses it:
+**Web sources (v0.4 proposal, still open).** When the student's documents don't hold enough information, the AI may use web sources (Person Z, v0.4), and the student must be able to tell them apart. Until Person Z confirms this shape (open question 1), the backend drops web citations and the app never sees them:
 
 ```json
 {"source": "web",                  // "document" (default) | "web"
@@ -429,7 +429,7 @@ Person S decided the backend's v0.5 questions, because Person J is busy (he keep
 |---|---|
 | 2. Study-plan limits | As drafted: start today or later, at most 14 days, `daily_study_minutes` `null` or 30–720, `task_ids` `null` or 1–100 own open tasks. `422` with a student-readable `detail` otherwise. |
 | 3. Current plan and expiry | As drafted: `study-plans/current` returns only the confirmed plan (`404` if none); proposed plans expire after 24 h (`410`); `DELETE study-plans/{id}` discards a proposed plan; confirming replaces the previous confirmed plan. |
-| 4. Free times | Local `"HH:MM"` times with weekday names, as in [Free times](#free-times-sprint-3-v05-proposal). The `availabilities` table changes to store them as sent (a migration from 0–6 and UTC). |
+| 4. Free times | Local `"HH:MM"` times with weekday names, as in [Free times](#free-times-sprint-3-agreed-in-v05). The `availabilities` table changes to store them as sent (a migration from 0–6 and UTC). |
 | 6. Estimated effort | `estimated_minutes` joins Task, TaskCreate and TaskUpdate as an optional, nullable field (15–1440). The backend stores `null` when it isn't given (no default of 60, so the fallback below applies). Without it, the planner uses 180 / 120 / 60 minutes for high / medium / low priority. The app's task form sets it when a task is created or edited (an emptied field sends `null`). The confirm body for proposals doesn't take it, so the student adds an estimate after saving. |
 | 7. Who plans (new) | **The backend schedules, the AI advises.** See below. |
 | 8. Chat side of the backend ⇄ AI call (2026-11-26) | Confirmed as built in PR #22: the backend sends up to the last 10 messages as `history`, waits at most 75 s, and answers `503` to the app when the AI service fails, times out or answers something unusable. |
@@ -444,7 +444,7 @@ How a plan is made (decision 7):
 
 ## Backend decisions (Sprint 4, 2026-11-26)
 
-Person S decided the backend side of [Documents and academic assistant](#documents-and-academic-assistant-sprint-4-proposal) for Person J (he agreed that we decide; he can still raise changes). Text extraction, chunking, embeddings, retrieval and answers stay with Person Z; the internal calls below are proposals for him (open question 6).
+Person S decided the backend side of [Documents and academic assistant](#documents-and-academic-assistant-sprint-4-agreed-in-v05) for Person J (he agreed that we decide; he can still raise changes). Text extraction, chunking, embeddings, retrieval and answers stay with Person Z; the internal calls below are proposals for him (open question 6).
 
 | Topic | Decision |
 |---|---|
@@ -470,13 +470,13 @@ Internal calls (open question 6, all with `X-Internal-API-Key`, `X-Student-ID`),
 
 ## Open questions (v0.5)
 
-1. **Web citations (Person Z, Sprint 4):** confirm the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal). Until then the backend drops web citations (Sprint 4 decision 11).
+1. **Web citations (Person Z, Sprint 4):** confirm the shape under [Documents](#documents-and-academic-assistant-sprint-4-agreed-in-v05). Until then the backend drops web citations (Sprint 4 decision 11).
 5. **Plan advice (Person Z, issue #9 section D, questions 15–17):** the request and answer of the advice call above, the planning agents' handoffs, and how long advice takes on the 3B model (the backend would wait at most about 60 s before planning without it).
 6. **Documents (Person Z, issue #9):** mostly settled. Person Z answered section C (comment 7214061698) and the backend agreed (7215349927): "insufficient evidence" is decided before the model runs, `answer` stays `null` for it, `answered` without a valid citation becomes `insufficient_evidence`, `location` is `"page 4"`, a DOCX heading or paragraph, an XLSX sheet and rows, or `"OCR text"` for images, and the 10-minute processing timeout stays. Still open (#9 comment 7222748325): whether the vision model for images is dropped for Sprint 4, which embedding model he uses, whether `ask` and `chat` with documents answer within 75 s on the 3B model, and his side of the calls as built (`[]` means no documents, `extract-tasks` without `message`, `chat` citations, `DELETE` for unknown ids).
 
 ## Changelog
 
-**Draft v0.5 (2026-11-25)**, for Sprint 3 (all proposals, by Person S):
+**v0.5 (2026-11-27)**, agreed for Sprints 3 and 4 (drafted by Person S on 2026-11-25 for Sprint 3, Sprint 4 decisions added on 2026-11-26):
 - Study plans: request limits (`422`), `study-plans/current` returns only the confirmed plan, proposed plans expire after 24 h (`410`), `DELETE study-plans/{id}` discards a proposed plan, `StudyPlan` gains `start_date`/`end_date`, and session rules (no overlaps, inside free times, before the deadline).
 - New section Free times: `GET`/`PUT availability` with weekly slots in local time.
 - Open questions 2–6 added.
@@ -486,6 +486,7 @@ Internal calls (open question 6, all with `X-Internal-API-Key`, `X-Student-ID`),
 - 2026-11-26 (backend): new section [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26), taken for Person J: storage, upload checks, 50 documents per student (`409`), processing and its limits, delete (`404` for an unknown id), access, the explicit document list sent to the AI, `assistant/ask` rules, document extraction as a job, MCP `list_documents`; new open question 6 (Person Z).
 - 2026-11-26 (app): the task form sends `estimated_minutes` on create and edit, and `null` to clear it. Not part of the proposal confirm body. No change to the wire format.
 - 2026-11-27 (backend): Sprint 4 built as decided. Decision 9 changed: every proposal from a document gets the requested document as `source_document_id`. Citation `page` is for PDF only. The internal calls are written down as the backend calls them. Decided for Person J: his #45–#52 extras aren't added now, his review isn't required, and the demo runs on Person S's laptop (v0.5 decision 9). Open question 6 narrowed. No change to the app's wire format.
+- 2026-11-27: v0.5 agreed for Sprints 3 and 4. The status line and the Sprint 3 and 4 section titles no longer say "proposal"; what is still open stays in [Open questions](#open-questions-v05). No change to the wire format.
 
 **v0.4 (2026-11-24)**, after Person J's answers in issue #3 and Person Z's in issue #9:
 - Deadlines: new `due_date` (`"YYYY-MM-DD"`) for date-only deadlines on Task, TaskCreate, TaskUpdate, ProposedTask and the confirm body. The backend computes `due_at` from it. `null` clears it on PATCH.
