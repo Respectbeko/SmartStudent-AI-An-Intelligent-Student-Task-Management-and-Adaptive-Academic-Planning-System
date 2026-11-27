@@ -96,6 +96,9 @@ class FakeAIService:
         self.requests: list[httpx2.Request] = []
         # Runs at the moment a request arrives (e.g. to inspect the database).
         self.on_request: Callable[[], None] | None = None
+        # Answers by (method, path), e.g. ("DELETE", "/internal/v1/documents/…")
+        # or a path prefix ending in "/"; a None body sends no content.
+        self.routes: dict[tuple[str, str], tuple[int, Any]] = {}
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
@@ -103,6 +106,13 @@ class FakeAIService:
             self.on_request()
         if self.error is not None:
             raise self.error
+        for (method, path), (status, body) in self.routes.items():
+            if request.method == method and (
+                request.url.path == path or (path.endswith("/") and request.url.path.startswith(path))
+            ):
+                if body is None:
+                    return httpx2.Response(status)
+                return httpx2.Response(status, json=body)
         if self.raw is not None:
             return httpx2.Response(self.status, content=self.raw)
         return httpx2.Response(self.status, json=self.answer)

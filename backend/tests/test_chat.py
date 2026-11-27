@@ -71,7 +71,7 @@ def test_a_first_message_starts_a_conversation_and_calls_the_ai_as_agreed(
         "conversation_id": body["conversation_id"],
         "message": "When is my OS exam?",
         "history": [],
-        "document_ids": None,
+        "document_ids": [],  # no ready documents: an explicit empty list (decision 7)
         "timezone": "Europe/Istanbul",
         "current_time_utc": FIXED_NOW.isoformat().replace("+00:00", "Z"),
     }

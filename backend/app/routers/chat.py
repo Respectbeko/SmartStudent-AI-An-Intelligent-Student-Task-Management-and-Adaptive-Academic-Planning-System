@@ -17,6 +17,11 @@ Rules (contract v0.4):
   arrive at once.
 - Proposed tasks in a reply are stored like `tasks/extract` proposals (24 h)
   and become tasks only through `tasks/proposals/confirm`.
+- Documents (Sprint 4, decisions 6 and 7): `document_ids` must be the
+  student's `ready` documents (`404`/`409`); null means all of them. The AI
+  always gets that explicit list, and the reply's citations are checked
+  against it (and against what is still ready when the AI answers) before
+  they are stored with the reply.
 """
 
 import uuid
@@ -28,15 +33,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from app.ai_client import AI, AIServiceError, ChatTurn
+from app.clock import AppClock
 from app.config import Settings
 from app.database import DbSession
-from app.models import ChatMessage, ChatRole, Conversation, Document, DocumentStatus, ProposedTask, Student
-from app.routers.tasks import (
-    DOCUMENT_FAILED,
-    DOCUMENT_NOT_FOUND,
-    DOCUMENT_PROCESSING,
-    new_proposal,
-)
+from app.documents import as_sources, ready_documents, still_ready
+from app.models import ChatCitation, ChatMessage, ChatRole, Conversation, ProposedTask, Student
+from app.routers.tasks import new_proposal
 from app.schemas import ChatMessageResponse, ChatSendRequest, ChatSendResponse
 from app.schemas.chat import EMPTY_REPLY_FALLBACK
 from app.security import AppSettings, CurrentStudent
@@ -70,18 +72,7 @@ def _live_conversation(
     return conversation
 
 
-def _check_documents(db: DbSession, student: Student, document_ids: list[uuid.UUID]) -> None:
-    """The documents the student asked about must be theirs and ready (as for tasks/extract)."""
-    for document_id in document_ids:
-        document = db.scalar(
-            select(Document).where(Document.id == document_id, Document.student_id == student.id)
-        )
-        if document is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=DOCUMENT_NOT_FOUND)
-        if document.status is DocumentStatus.PROCESSING:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail=DOCUMENT_PROCESSING)
-        if document.status is DocumentStatus.FAILED:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail=DOCUMENT_FAILED)
+_REPLY_PARTS = (selectinload(ChatMessage.proposed_tasks), selectinload(ChatMessage.citations))
 
 
 def _proposal_summary(proposal: ProposedTask) -> str:
@@ -117,7 +108,7 @@ def _stored_reply(db: DbSession, student_id: uuid.UUID, client_message_id: uuid.
     reply = db.scalar(
         select(ChatMessage)
         .where(ChatMessage.conversation_id == sent.conversation_id, ChatMessage.position == sent.position + 1)
-        .options(selectinload(ChatMessage.proposed_tasks))
+        .options(*_REPLY_PARTS)
     )
     if reply is None:  # can't happen: a message and its reply are stored together
         return None
@@ -132,6 +123,7 @@ def send_message(
     db: DbSession,
     ai: AI,
     settings: AppSettings,
+    clock: AppClock,
 ) -> ChatSendResponse:
     student_id = student.id
     if payload.client_message_id is not None:
@@ -145,10 +137,8 @@ def send_message(
         if payload.conversation_id is not None
         else None
     )
-    # Each document once, in the order the app sent them.
-    document_ids = list(dict.fromkeys(payload.document_ids)) if payload.document_ids is not None else None
-    if document_ids:
-        _check_documents(db, student, document_ids)
+    # The documents the AI may search: always an explicit list (decision 7).
+    sources = as_sources(ready_documents(db, student_id, payload.document_ids, clock(), settings))
 
     conversation_id = conversation.id if conversation is not None else uuid.uuid4()
     history: list[ChatTurn] = []
@@ -177,11 +167,15 @@ def send_message(
             conversation_id=conversation_id,
             message=payload.message,
             history=history,
-            document_ids=document_ids,
+            documents=sources,
             zone=zone,
         )
     except AIServiceError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from None
+
+    # A document deleted while the AI answered must not come back.
+    alive = {source.id for source in still_ready(db, student_id, sources)} if answer.citations else set()
+    citations = [citation for citation in answer.citations if citation.document_id in alive]
 
     now = _now()
     try:
@@ -210,6 +204,17 @@ def send_message(
             content=answer.content or ("" if answer.tasks else EMPTY_REPLY_FALLBACK),
             created_at=now,
         )
+        reply.citations = [
+            ChatCitation(
+                position=index,
+                document_id=citation.document_id,
+                document_name=citation.document_name,
+                page=citation.page,
+                location=citation.location,
+                excerpt=citation.excerpt,
+            )
+            for index, citation in enumerate(citations)
+        ]
         db.add_all([sent, reply])
         db.flush()
         expires_at = now + timedelta(hours=settings.PROPOSAL_TTL_HOURS)
@@ -230,9 +235,7 @@ def send_message(
         # Another message took this place in the conversation.
         raise HTTPException(status.HTTP_409_CONFLICT, detail=ONE_AT_A_TIME) from None
 
-    saved = db.scalar(
-        select(ChatMessage).where(ChatMessage.id == reply.id).options(selectinload(ChatMessage.proposed_tasks))
-    )
+    saved = db.scalar(select(ChatMessage).where(ChatMessage.id == reply.id).options(*_REPLY_PARTS))
     return ChatSendResponse(conversation_id=conversation_id, reply=ChatMessageResponse.model_validate(saved))
 
 
@@ -240,12 +243,12 @@ def send_message(
 def list_messages(
     conversation_id: str, student: CurrentStudent, db: DbSession, settings: AppSettings
 ) -> list[ChatMessageResponse]:
-    """The conversation's messages, oldest first, with each reply's proposed tasks."""
+    """The conversation's messages, oldest first, with each reply's proposed tasks and citations."""
     conversation = _live_conversation(db, student, conversation_id, settings, _now())
     messages = db.scalars(
         select(ChatMessage)
         .where(ChatMessage.conversation_id == conversation.id)
         .order_by(ChatMessage.position)
-        .options(selectinload(ChatMessage.proposed_tasks))
+        .options(*_REPLY_PARTS)
     ).all()
     return [ChatMessageResponse.model_validate(message) for message in messages]

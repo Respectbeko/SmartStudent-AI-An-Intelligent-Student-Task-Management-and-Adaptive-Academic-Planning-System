@@ -34,7 +34,7 @@ class ChatSendRequest(BaseModel):
 
 
 class CitationResponse(BaseModel):
-    """Citation. A web-source shape (`source`, `url`) is still open (v0.4 open question 5)."""
+    """Citation. Web sources (`source`, `url`) are dropped until their shape is agreed (open question 1)."""
 
     model_config = ConfigDict(from_attributes=True)
 

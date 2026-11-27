@@ -8,15 +8,20 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import delete, select
+from sqlalchemy.orm import selectinload
 
 from app.ai_client import AI, AIServiceError, ExtractedTask
+from app.clock import AppClock
 from app.database import DbSession
 from app.deadlines import Deadline, DeadlineError, apply_deadline_patch, resolve_deadline
-from app.models import Document, DocumentStatus, ProposedTask, Student, Task, TaskStatus
+from app.documents import parse_id, ready_documents
+from app.models import Job, JobStatus, ProposedTask, Student, Task, TaskExtraction, TaskStatus
 from app.schemas import (
     ConfirmProposalsRequest,
+    JobResponse,
     ProposedTaskResponse,
     TaskCreate,
     TaskExtractRequest,
@@ -25,30 +30,21 @@ from app.schemas import (
     TaskUpdate,
 )
 from app.security import AppSettings, CurrentStudent
+from app.task_extraction import JOB_TYPE as EXTRACTION_JOB, ExtractionRequest, run_task_extraction_job
 from app.timezones import RequestZone
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
 TASK_NOT_FOUND = "This task doesn't exist or was deleted."
-DOCUMENT_NOT_FOUND = "This document doesn't exist or was deleted."
-DOCUMENT_PROCESSING = "This document is still being processed. Try again when it's ready."
-DOCUMENT_FAILED = "This document couldn't be processed, so no tasks can be found in it."
-DOCUMENTS_NOT_AVAILABLE = "Finding tasks in documents isn't available yet."
+EXTRACTION_NOT_FOUND = "These suggestions don't exist any more. Look for tasks in the document again."
 PROPOSAL_NOT_FOUND = "A suggested task doesn't exist any more. Ask the assistant again."
 PROPOSAL_ALREADY_ADDED = "A suggested task was already added to your tasks."
 PROPOSAL_EXPIRED = "These suggestions have expired. Ask the assistant again."
 
 
-def _parse_id(raw: str) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(raw)
-    except ValueError:
-        return None
-
-
 def _own_task(db: DbSession, student: Student, task_id: str) -> Task:
     # A malformed id is a 404 like any unknown id, not a 422.
-    parsed = _parse_id(task_id)
+    parsed = parse_id(task_id)
     task = None
     if parsed is not None:
         task = db.scalar(select(Task).where(Task.id == parsed, Task.student_id == student.id))
@@ -67,7 +63,7 @@ def new_proposal(student_id: uuid.UUID, found: ExtractedTask, expires_at: dateti
         priority=found.priority,
         category=found.category,
         evidence=found.evidence,
-        # Set only for tasks found in a document (Sprint 4), never taken from the AI.
+        # Set by the document extraction job, never taken from the AI.
         source_document_id=None,
         expires_at=expires_at,
     )
@@ -162,31 +158,77 @@ def delete_task(task_id: str, student: CurrentStudent, db: DbSession) -> Respons
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/extract", response_model=TaskExtractResponse)
+def _clean_up_extractions(db: DbSession, student: Student, now: datetime, settings: AppSettings) -> None:
+    """Removes extraction results (and finished jobs) a while after they expired."""
+    db.execute(
+        delete(TaskExtraction).where(
+            TaskExtraction.student_id == student.id,
+            TaskExtraction.expires_at <= now - timedelta(hours=settings.PROPOSAL_TTL_HOURS),
+        )
+    )
+    db.execute(
+        delete(Job).where(
+            Job.student_id == student.id,
+            Job.status.in_((JobStatus.SUCCEEDED, JobStatus.FAILED)),
+            Job.updated_at <= now - timedelta(hours=settings.JOB_TTL_HOURS),
+        )
+    )
+
+
+def _start_document_extraction(
+    document_id: uuid.UUID,
+    request: Request,
+    background: BackgroundTasks,
+    zone: RequestZone,
+    student: Student,
+    db: DbSession,
+    ai: AI,
+    settings: AppSettings,
+    clock: AppClock,
+) -> JSONResponse:
+    """`202 Job` (`task_extraction`) for a ready document of the student's (decision 9)."""
+    now = clock()
+    ready_documents(db, student.id, [document_id], now, settings)  # 404 / 409
+    _clean_up_extractions(db, student, now, settings)
+    job = Job(student_id=student.id, type=EXTRACTION_JOB, status=JobStatus.QUEUED, created_at=now, updated_at=now)
+    db.add(job)
+    db.commit()
+    background.add_task(
+        run_task_extraction_job,
+        job.id,
+        ExtractionRequest(student_id=student.id, document_id=document_id, zone=zone),
+        open_session=request.app.state.open_session,
+        ai=ai,
+        settings=settings,
+        clock=clock,
+    )
+    body = JobResponse.model_validate(job).model_dump(mode="json")
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=body, background=background)
+
+
+@router.post(
+    "/extract",
+    response_model=TaskExtractResponse,
+    responses={202: {"model": JobResponse, "description": "For a document: a task_extraction job."}},
+)
 def extract_tasks(
     payload: TaskExtractRequest,
+    request: Request,
+    background: BackgroundTasks,
     zone: RequestZone,
     student: CurrentStudent,
     db: DbSession,
     ai: AI,
     settings: AppSettings,
-) -> TaskExtractResponse:
-    """Proposed tasks found in a text. Saves no task: each proposal is stored
-    for 24 h and becomes a task only through tasks/proposals/confirm."""
+    clock: AppClock,
+) -> TaskExtractResponse | JSONResponse:
+    """Proposed tasks found in a text (`200`), or a job finding them in a
+    document (`202 Job`). Saves no task: each proposal is stored for 24 h and
+    becomes a task only through tasks/proposals/confirm."""
     if payload.document_id is not None:
-        document = db.scalar(
-            select(Document).where(
-                Document.id == payload.document_id, Document.student_id == student.id
-            )
+        return _start_document_extraction(
+            payload.document_id, request, background, zone, student, db, ai, settings, clock
         )
-        if document is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=DOCUMENT_NOT_FOUND)
-        if document.status is DocumentStatus.PROCESSING:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail=DOCUMENT_PROCESSING)
-        if document.status is DocumentStatus.FAILED:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail=DOCUMENT_FAILED)
-        # Document processing and its AI interface come in Sprint 4.
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=DOCUMENTS_NOT_AVAILABLE)
 
     assert payload.text is not None  # TaskExtractRequest: exactly one of the two
     # End the read transaction (from the token check) so no database
@@ -207,6 +249,28 @@ def extract_tasks(
     return TaskExtractResponse(
         proposed_tasks=[ProposedTaskResponse.model_validate(p) for p in proposals],
         warnings=extraction.warnings,
+    )
+
+
+@router.get("/extract/{extraction_id}", response_model=TaskExtractResponse)
+def get_extraction(
+    extraction_id: str, student: CurrentStudent, db: DbSession, clock: AppClock
+) -> TaskExtractResponse:
+    """The result of a finished `task_extraction` job (its `result_id`), for
+    24 h · `404` unknown, expired or another student's."""
+    parsed = parse_id(extraction_id)
+    result = None
+    if parsed is not None:
+        result = db.scalar(
+            select(TaskExtraction)
+            .where(TaskExtraction.id == parsed, TaskExtraction.student_id == student.id)
+            .options(selectinload(TaskExtraction.proposed_tasks))
+        )
+    if result is None or result.expires_at <= clock():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=EXTRACTION_NOT_FOUND)
+    return TaskExtractResponse(
+        proposed_tasks=[ProposedTaskResponse.model_validate(p) for p in result.proposed_tasks],
+        warnings=list(result.warnings or []),
     )
 
 

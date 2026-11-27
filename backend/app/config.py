@@ -75,6 +75,24 @@ class Settings(BaseSettings):
     JOB_TTL_HOURS: int = Field(default=24, gt=0)
     JOB_STALE_MINUTES: int = Field(default=10, gt=0)
 
+    # Documents (contract "Backend decisions (Sprint 4)"). Uploaded files are
+    # stored here, named by the document id; keep it outside the repository.
+    UPLOAD_DIR: Path = Path.home() / ".smartstudent" / "uploads"
+    MAX_DOCUMENTS_PER_STUDENT: int = Field(default=50, ge=1)
+    MAX_DOCUMENT_PAGES: int = Field(default=100, ge=1)
+    # "About 20 megapixels": 20 MiB pixels, so a 20.2 MP phone photo still fits.
+    MAX_IMAGE_PIXELS: int = Field(default=20 * 1024 * 1024, ge=1)
+    # DOCX and XLSX are ZIP files; more than this unpacked is refused (zip bombs).
+    MAX_UNPACKED_BYTES: int = Field(default=100 * 1024 * 1024, ge=1)
+    # How long the backend waits for the AI service to process one document,
+    # and when a document still `processing` is reported as failed.
+    AI_DOCUMENT_TIMEOUT_SECONDS: float = Field(default=600, gt=0)
+    DOCUMENT_STALE_MINUTES: int = Field(default=15, gt=0)
+    # A document extraction job waits this long for the AI (contract decision 9).
+    AI_DOCUMENT_EXTRACT_TIMEOUT_SECONDS: float = Field(default=600, gt=0)
+    # Seconds between retries of the AI service's chunk deletion for deleted documents.
+    DOCUMENT_DELETE_RETRY_SECONDS: float = Field(default=60, gt=0)
+
     @field_validator("SECRET_KEY", "INTERNAL_API_KEY")
     @classmethod
     def _secret_is_strong(cls, value: str) -> str:
