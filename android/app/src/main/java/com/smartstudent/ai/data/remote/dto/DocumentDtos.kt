@@ -8,37 +8,18 @@ enum class DocumentStatusDto {
     @SerialName("processing") PROCESSING,
     @SerialName("ready") READY,
     @SerialName("failed") FAILED,
-}
 
-/** Upload types the backend accepts (contract v0.2). Use [all] for the file picker's MIME filter. */
-object DocumentMimeTypes {
-    const val PDF = "application/pdf"
-    const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    const val PNG = "image/png"
-    const val JPEG = "image/jpeg"
-
-    val all: List<String> = listOf(PDF, DOCX, XLSX, PNG, JPEG)
-}
-
-/**
- * v0.3 upload limits (initial values, still to be tested). The app checks [MAX_FILE_BYTES] before
- * uploading; the backend returns 413 above it. Page and resolution limits are checked during
- * processing and end in a FAILED document with an error message.
- */
-object DocumentLimits {
-    const val MAX_FILE_BYTES: Long = 10L * 1024 * 1024
-    const val MAX_PAGES: Int = 100
-    const val MAX_IMAGE_MEGAPIXELS: Int = 20
+    /** A status this app version doesn't know; [DocumentDto.status] falls back to it, so one document can't break the list. */
+    UNKNOWN,
 }
 
 @Serializable
 data class DocumentDto(
     val id: String,
     val filename: String,
-    /** One of [DocumentMimeTypes]. A plain string, so a newly supported type never breaks decoding. */
+    /** One of [com.smartstudent.ai.domain.model.DocumentMimeTypes]. A plain string, so a newly supported type never breaks decoding. */
     @SerialName("content_type") val contentType: String,
-    val status: DocumentStatusDto,
+    val status: DocumentStatusDto = DocumentStatusDto.UNKNOWN,
     /** Null for XLSX and images. */
     @SerialName("page_count") val pageCount: Int? = null,
     /** User-facing reason when [status] is FAILED, e.g. "The PDF is password-protected." */

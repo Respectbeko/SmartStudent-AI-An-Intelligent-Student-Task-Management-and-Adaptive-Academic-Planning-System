@@ -17,7 +17,7 @@ import retrofit2.http.Path
 interface DocumentApi {
     /**
      * Multipart upload with a single part named `file`, whose Content-Type is one of
-     * [com.smartstudent.ai.data.remote.dto.DocumentMimeTypes]. Returns 202 with the document in
+     * [com.smartstudent.ai.domain.model.DocumentMimeTypes]. Returns 202 with the document in
      * PROCESSING; poll [getDocument] until READY or FAILED. 413 if too large, 415 if the type isn't supported.
      */
     @Multipart

@@ -12,6 +12,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import com.smartstudent.ai.ui.chat.ChatRoute
 import com.smartstudent.ai.ui.dashboard.DashboardRoute
+import com.smartstudent.ai.ui.documents.DocumentListRoute
+import com.smartstudent.ai.ui.documents.ask.AskDocumentsRoute
 import com.smartstudent.ai.ui.plan.StudyPlanRoute
 import com.smartstudent.ai.ui.plan.availability.AvailabilityRoute
 import com.smartstudent.ai.ui.plan.create.StudyPlanCreateRoute
@@ -66,6 +68,12 @@ fun SmartStudentNavHost(navController: NavHostController, modifier: Modifier = M
         }
         composable<Route.Availability> { entry ->
             AvailabilityRoute(onDone = { navController.popIfCurrent(entry) })
+        }
+        composable<Route.Documents> { entry ->
+            DocumentListRoute(onAsk = { navController.navigateFrom(entry, Route.AskDocuments) })
+        }
+        composable<Route.AskDocuments> { entry ->
+            AskDocumentsRoute(onBack = { navController.popIfCurrent(entry) })
         }
         composable<Route.TaskDetail> { entry ->
             TaskDetailRoute(

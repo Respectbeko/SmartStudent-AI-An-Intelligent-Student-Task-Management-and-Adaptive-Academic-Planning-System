@@ -1,6 +1,7 @@
 package com.smartstudent.ai.ui.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -56,6 +58,15 @@ class ProposalReviewTest {
     private fun string(id: Int, vararg args: Any) = rule.activity.getString(id, *args)
     private fun plural(id: Int, count: Int) = rule.activity.resources.getQuantityString(id, count, count)
 
+    /**
+     * Opens a proposal's editor. A tap can land while the sheet is still sliding open and miss the button (it failed
+     * about 2 in 9 runs), so this presses it through its click action and waits until the editor shows the title.
+     */
+    private fun openEditor(title: String) {
+        rule.onNodeWithContentDescription(string(R.string.proposals_edit, title)).performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitUntilAtLeastOneExists(hasSetTextAction() and hasText(title), timeoutMillis = 5_000)
+    }
+
     private fun titles() = runBlocking { tasks.observeTasks().first().map { it.title } }
 
     @Before
@@ -96,7 +107,7 @@ class ProposalReviewTest {
     @Test
     fun editedProposalIsSavedWithTheEdits() {
         rule.onNodeWithText(plural(R.plurals.chat_proposals_review, 2)).performClick()
-        rule.onNodeWithContentDescription(string(R.string.proposals_edit, "Lab report 1")).performClick()
+        openEditor("Lab report 1")
 
         val titleField = hasSetTextAction() and hasText("Lab report 1")
         rule.onNode(titleField).performTextClearance()
@@ -116,7 +127,7 @@ class ProposalReviewTest {
     @Test
     fun proposalWithoutTitleBlocksAdding() {
         rule.onNodeWithText(plural(R.plurals.chat_proposals_review, 2)).performClick()
-        rule.onNodeWithContentDescription(string(R.string.proposals_edit, "Midterm exam")).performClick()
+        openEditor("Midterm exam")
         rule.onNode(hasSetTextAction() and hasText("Midterm exam")).performTextClearance()
         rule.onNodeWithText(string(R.string.action_done)).performClick()
 

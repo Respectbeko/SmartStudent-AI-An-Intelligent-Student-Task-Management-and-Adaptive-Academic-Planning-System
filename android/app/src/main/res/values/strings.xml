@@ -5,6 +5,7 @@
     <string name="nav_tasks">Tasks</string>
     <string name="nav_plan">Plan</string>
     <string name="nav_chat">Assistant</string>
+    <string name="nav_documents">Documents</string>
 
     <string name="action_retry">Retry</string>
     <string name="action_back">Back</string>
@@ -31,6 +32,12 @@
     <string name="error_plan_expired">This suggested plan is no longer available. Create a new one.</string>
     <string name="error_plan_timed_out">Planning is taking too long. Please try again later.</string>
     <string name="error_plan_failed">The study plan couldn\'t be made. Please try again.</string>
+    <string name="error_file_unreadable">This file can\'t be opened. Please pick it again.</string>
+    <string name="error_file_too_large">This file is larger than %1$d MB. Pick a smaller file.</string>
+    <string name="error_file_type_unsupported">This file type isn\'t supported. Upload a PDF, Word (.docx), Excel (.xlsx), PNG or JPEG file.</string>
+    <string name="error_file_empty">This file is empty.</string>
+    <string name="error_document_limit" tools:ignore="PluralsCandidate">You have %1$d documents. Delete one to upload another.</string>
+    <string name="error_chosen_documents_unavailable">One of the chosen documents is no longer available. Your next question searches all ready documents.</string>
 
     <string name="auth_sign_in_subtitle">Sign in to see your tasks and deadlines.</string>
     <string name="auth_sign_in">Sign in</string>
@@ -259,4 +266,62 @@
     </plurals>
     <string name="availability_discard_title">Discard your changes?</string>
     <string name="availability_discard_message">Your free times stay as they were.</string>
+
+    <string name="documents_title">Documents</string>
+    <string name="documents_upload">Upload</string>
+    <string name="documents_empty">No documents yet. Upload lecture notes, slides or a syllabus, then ask questions about them.</string>
+    <string name="documents_types_hint">PDF, Word, Excel, PNG or JPEG, up to %1$d MB</string>
+    <string name="documents_refresh">Refresh documents</string>
+    <string name="documents_uploading">Uploading %1$s…</string>
+    <string name="documents_preparing">Preparing the file…</string>
+    <string name="documents_uploaded">Uploaded. The document is being processed.</string>
+    <string name="documents_status_processing">Processing…</string>
+    <string name="documents_status_ready">Ready</string>
+    <string name="documents_status_unknown">Status not available in this app version</string>
+    <string name="documents_status_failed">Couldn\'t be processed</string>
+    <string name="documents_failed_default">This document couldn\'t be processed. Delete it and upload it again.</string>
+    <string name="documents_kind_pdf">PDF</string>
+    <string name="documents_kind_word">Word</string>
+    <string name="documents_kind_excel">Excel</string>
+    <string name="documents_kind_image">Image</string>
+    <string name="documents_kind_other">File</string>
+    <plurals name="documents_pages">
+        <item quantity="one">%1$d page</item>
+        <item quantity="other">%1$d pages</item>
+    </plurals>
+    <string name="documents_meta">%1$s · %2$s</string>
+    <string name="documents_delete">Delete %1$s</string>
+    <string name="documents_deleting">Deleting…</string>
+    <string name="documents_delete_title">Delete this document?</string>
+    <string name="documents_delete_message">%1$s will be removed and the assistant stops using it. Tasks you added from it stay.</string>
+    <string name="documents_ask_title">Ask about your documents</string>
+    <string name="documents_ask_body">Get answers with the pages they come from.</string>
+    <string name="documents_ask_waiting">You can ask questions once a document is ready.</string>
+    <string name="documents_ask_action">Ask a question</string>
+
+    <string name="ask_title">Ask your documents</string>
+    <string name="ask_input_hint">Ask about your documents</string>
+    <string name="ask_empty">Ask about your lecture notes, slides or syllabus. Answers show the pages they come from.</string>
+    <string name="ask_no_documents">You have no ready documents yet. Upload one on the Documents tab, then ask about it.</string>
+    <plurals name="ask_sources_all">
+        <item quantity="one">Searching your ready document</item>
+        <item quantity="other">Searching all %1$d ready documents</item>
+    </plurals>
+    <plurals name="ask_sources_some">
+        <item quantity="one">Searching %1$d chosen document</item>
+        <item quantity="other">Searching %1$d chosen documents</item>
+    </plurals>
+    <string name="ask_sources_none">No ready documents</string>
+    <string name="ask_sources_change">Choose</string>
+    <string name="ask_sources_change_description">Choose the documents to search</string>
+    <string name="ask_sources_dialog_title">Documents to search</string>
+    <string name="ask_sources_dialog_hint">Choose none to search all ready documents.</string>
+    <string name="ask_sources_apply">Use these</string>
+    <string name="ask_documents_error">Your documents couldn\'t be loaded.</string>
+    <string name="ask_searching">Searching your documents…</string>
+    <string name="ask_sources">Sources</string>
+    <string name="ask_searched_in">Searched: %1$s</string>
+    <string name="ask_insufficient_title">Not enough information</string>
+    <string name="ask_insufficient_body">Your documents don\'t cover this well enough to answer it. Try rephrasing the question, or upload a document about the topic.</string>
+    <string name="ask_action">Ask</string>
 </resources>

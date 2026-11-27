@@ -46,6 +46,11 @@ class NavigationTest {
         rule.onNodeWithText(string(R.string.nav_chat)).performClick()
         rule.onNodeWithText(string(R.string.chat_title)).assertIsDisplayed()
 
+        rule.onNodeWithText(string(R.string.nav_documents)).performClick()
+        // The ask card shows once the fake repository's list has loaded.
+        rule.waitUntilAtLeastOneExists(hasText(string(R.string.documents_ask_title)), timeoutMillis = 5_000)
+        rule.onNodeWithText(string(R.string.documents_ask_title)).assertIsDisplayed()
+
         rule.onNodeWithText(string(R.string.nav_dashboard)).performClick()
         rule.onNodeWithText(string(R.string.dashboard_greeting)).assertIsDisplayed()
     }

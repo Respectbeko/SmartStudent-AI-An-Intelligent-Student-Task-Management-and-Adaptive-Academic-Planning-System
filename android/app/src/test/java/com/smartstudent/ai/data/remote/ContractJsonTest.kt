@@ -7,7 +7,6 @@ import com.smartstudent.ai.data.remote.dto.ChatSendRequest
 import com.smartstudent.ai.data.remote.dto.ConfirmProposalsRequest
 import com.smartstudent.ai.data.remote.dto.ConfirmedProposalDto
 import com.smartstudent.ai.data.remote.dto.DocumentDto
-import com.smartstudent.ai.data.remote.dto.DocumentMimeTypes
 import com.smartstudent.ai.data.remote.dto.JobDto
 import com.smartstudent.ai.data.remote.dto.JobStatusDto
 import com.smartstudent.ai.data.remote.dto.JobTypes
@@ -23,6 +22,7 @@ import com.smartstudent.ai.data.remote.dto.TaskStatusDto
 import com.smartstudent.ai.data.remote.dto.TaskUpdateRequest
 import com.smartstudent.ai.data.remote.dto.parseApiErrorMessage
 import com.smartstudent.ai.data.repository.sampleTasks
+import com.smartstudent.ai.domain.model.DocumentMimeTypes
 import com.smartstudent.ai.domain.model.TaskDeadlineOrder
 import com.smartstudent.ai.domain.model.TaskStatus
 import com.smartstudent.ai.domain.model.ConfirmedProposal
