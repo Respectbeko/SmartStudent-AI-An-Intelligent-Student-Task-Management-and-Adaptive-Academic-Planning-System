@@ -124,7 +124,7 @@ Proposals reach the app in two ways:
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, possibly empty · `404` unknown document · `409` document not `ready` · `422` text longer than 20,000 characters, or both or neither of `text`/`document_id` · `503` when the AI service is unavailable (nothing is saved). Synchronous for `text`. For a `document_id` it always returns `202 Job` (decided in v0.4, see [Jobs](#jobs-agreed-in-v04)); until documents arrive in Sprint 4 it answers `503`. `warnings` (new in v0.4, default `[]`) are student-readable notes. |
+| POST | `tasks/extract` | `{"document_id": "d1"}` **or** `{"text": "…"}`, exactly one of them | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, possibly empty · `404` unknown document · `409` document not `ready` · `422` text longer than 20,000 characters, or both or neither of `text`/`document_id` · `503` when the AI service is unavailable (nothing is saved). Synchronous for `text`. For a `document_id` it always returns `202 Job` (decided in v0.4, see [Jobs](#jobs-agreed-in-v04)). `warnings` (new in v0.4, default `[]`) are student-readable notes. |
 | GET | `tasks/extract/{id}` | | `200 {"proposed_tasks": [ProposedTask], "warnings": ["…"]}`, the result of a finished extraction job (`id` is the job's `result_id`) · `404` unknown, expired (after 24 h) or another student's. Sprint 4. |
 | POST | `tasks/proposals/confirm` | ConfirmProposals | `201 [Task]`, the created tasks in request order · `404` unknown proposal or another student's · `409` proposal already confirmed · `410` proposal expired · `422` invalid fields, the same proposal twice, or a body with only `proposal_ids`. When several apply, `404` wins over `409`, and `409` over `410`. |
 
@@ -337,7 +337,7 @@ Images (agreed in v0.3) go through both OCR (text in photos and scans) and a vis
 
 // Citation (used by Answer and ChatMessage)
 {"document_id": "d1", "document_name": "os-lecture-7.pdf",
- "page": 12,                       // nullable; 1-based, for PDF and DOCX
+ "page": 12,                       // nullable; 1-based, PDF only (DOCX uses "location", Person Z 2026-11-27)
  "location": null,                 // new in v0.2, nullable; human-readable position when "page" doesn't apply,
                                    // e.g. "Sheet 'Grades', rows 4–9" or "Image: bar chart, top right"
  "excerpt": "Each process gets a small unit of CPU time (time quantum)…"}
@@ -433,7 +433,7 @@ Person S decided the backend's v0.5 questions, because Person J is busy (he keep
 | 6. Estimated effort | `estimated_minutes` joins Task, TaskCreate and TaskUpdate as an optional, nullable field (15–1440). The backend stores `null` when it isn't given (no default of 60, so the fallback below applies). Without it, the planner uses 180 / 120 / 60 minutes for high / medium / low priority. The app's task form sets it when a task is created or edited (an emptied field sends `null`). The confirm body for proposals doesn't take it, so the student adds an estimate after saving. |
 | 7. Who plans (new) | **The backend schedules, the AI advises.** See below. |
 | 8. Chat side of the backend ⇄ AI call (2026-11-26) | Confirmed as built in PR #22: the backend sends up to the last 10 messages as `history`, waits at most 75 s, and answers `503` to the app when the AI service fails, times out or answers something unusable. |
-| 9. Demo URL (2026-11-26) | A local network, no tunnel or VM. The backend, the AI service and Ollama run on one laptop (`uvicorn --host 0.0.0.0 --port 8000`); the phone joins the same Wi-Fi, or the laptop's hotspot if the university Wi-Fi keeps devices apart. The app gets a demo build whose base URL is the laptop's address (`http://<LAN IP>:8000/api/v1/`), set when it's built; only that build allows plain HTTP. A tunnel would need internet and put the backend online, and a VM can't run Ollama well. Set up in Sprint 5. |
+| 9. Demo URL (2026-11-26) | A local network, no tunnel or VM. The backend, the AI service and Ollama run on one laptop (`uvicorn --host 0.0.0.0 --port 8000`); the phone joins the same Wi-Fi, or the laptop's hotspot if the university Wi-Fi keeps devices apart. The app gets a demo build whose base URL is the laptop's address (`http://<LAN IP>:8000/api/v1/`), set when it's built; only that build allows plain HTTP. A tunnel would need internet and put the backend online, and a VM can't run Ollama well. Set up in Sprint 5. Decided on 2026-11-27: the laptop is Person S's, which already runs Ollama with `qwen2.5:3b` on its GPU. |
 
 How a plan is made (decision 7):
 1. `study-plans/generate` checks the request, creates the job and answers `202`. The job loads the open tasks, the free times and the period.
@@ -456,21 +456,23 @@ Person S decided the backend side of [Documents and academic assistant](#documen
 | 6. Access | Every document endpoint is scoped to the signed-in student; another student's id is always `404`. `document_ids` on `chat/messages`, `assistant/ask` and `tasks/extract`: unknown or another student's → `404`, not `ready` → `409` (as `extract` does today). |
 | 7. Which documents the AI may use | The backend resolves `document_ids: null` to the list of the student's `ready` documents and always sends that explicit list to the AI service. The AI service searches only those. Citations are untrusted: a citation to a document outside the list is dropped, `document_name` comes from the backend's database, `page` must be within 1 and `page_count` (else `null`), `excerpt` and `location` are cut to 500 and 200 characters. |
 | 8. `assistant/ask` | Synchronous, like chat: `question` 1–2000 characters (`422`), 75 s backend timeout, `503` when the AI fails. Nothing is stored (no history). With no `ready` documents the backend answers `200` `insufficient_evidence` with no citations, without calling the AI (until web sources are agreed). `answered` without an `answer` is turned into `insufficient_evidence`. |
-| 9. Extraction from a document | `tasks/extract` with `document_id` becomes the `task_extraction` job (see [Jobs](#jobs-agreed-in-v04)). The backend calls `extract-tasks` with `document_id` instead of `message`; the AI service reads its own chunks. 10 min timeout; a failure ends the job `failed` with a readable `error_message`. A proposal's `source_document_id` is kept only if it's the requested document. |
+| 9. Extraction from a document | `tasks/extract` with `document_id` becomes the `task_extraction` job (see [Jobs](#jobs-agreed-in-v04)). The backend calls `extract-tasks` with `document_id` instead of `message`; the AI service reads its own chunks. 10 min timeout; a failure ends the job `failed` with a readable `error_message`. Every proposal's `source_document_id` is the requested document; the AI's own value is ignored (changed on 2026-11-27, when it was built; before: "kept only if it's the requested document"). |
 | 10. MCP | One new read-only tool, `list_documents`, scoped to `X-Student-ID` like the others: id, filename, `content_type`, `status`, `page_count`, `uploaded_at`, only the student's own documents. No tool returns file content. This is the "approved academic search" side of the backend: the AI may only search documents the backend names (7) or this tool lists. |
 | 11. Web sources | Until Person Z confirms the shape (open question 1), the backend drops `"source": "web"` citations, and those without a `https://` `url`. |
 
-Proposed internal calls (open question 6, all with `X-Internal-API-Key`, `X-Student-ID`):
+Built in the backend on 2026-11-27 as described above (`backend/README.md` → "Documents (Sprint 4)"). Person J left these decisions to us; also decided for him that day: the extras in his closed PRs #45–#52 aren't added now (a list of all study plans: the contract keeps only the current plan; marking sessions done: after the MVP, with app screens and planner changes; the MCP tool `get_latest_study_plan`: when the AI service needs it; `create_proposed_task`: no, MCP stays read only), and his review isn't required for the backend PR.
+
+Internal calls (open question 6, all with `X-Internal-API-Key`, `X-Student-ID`), as the backend calls them:
 - `POST /internal/v1/documents` (multipart: `file`, plus `document_id`, `filename`, `content_type`) → `200 {"page_count": 12 | null, "warnings": []}`, or `422 {"error_message": "…"}` for a file it can't read (shown to the student as the document's `error_message`).
 - `DELETE /internal/v1/documents/{document_id}` → `204`, also when it doesn't know the id.
 - `POST /internal/v1/ask` `{"student_id", "question", "document_ids", "timezone", "current_time_utc"}` → `200 {"status", "answer", "citations", "warnings"}`, citations as `{document_id, page, location, excerpt}` (the backend adds `document_name`).
-- `extract-tasks` and `chat` gain `document_ids` / `document_id` as described in 7 and 9.
+- `extract-tasks` and `chat` gain `document_ids` / `document_id` as described in 7 and 9: `chat` always gets an explicit list (`[]` means no documents), and `extract-tasks` for a document gets `{"student_id", "document_id", "timezone", "current_time_utc"}` without `message`. `chat` citations use the same shape as `ask`.
 
 ## Open questions (v0.5)
 
-1. **Web citations (Person Z, Sprint 4):** confirm the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal). The backend accepts it.
+1. **Web citations (Person Z, Sprint 4):** confirm the shape under [Documents](#documents-and-academic-assistant-sprint-4-proposal). Until then the backend drops web citations (Sprint 4 decision 11).
 5. **Plan advice (Person Z, issue #9 section D, questions 15–17):** the request and answer of the advice call above, the planning agents' handoffs, and how long advice takes on the 3B model (the backend would wait at most about 60 s before planning without it).
-6. **Documents (Person Z, issue #9 section C, questions 12–14):** the internal calls proposed under [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26), how "insufficient evidence" is decided, the `location` formats, and how long processing takes on his machine (the backend waits at most 10 minutes).
+6. **Documents (Person Z, issue #9):** mostly settled. Person Z answered section C (comment 7214061698) and the backend agreed (7215349927): "insufficient evidence" is decided before the model runs, `answer` stays `null` for it, `answered` without a valid citation becomes `insufficient_evidence`, `location` is `"page 4"`, a DOCX heading or paragraph, an XLSX sheet and rows, or `"OCR text"` for images, and the 10-minute processing timeout stays. Still open (#9 comment 7222748325): whether the vision model for images is dropped for Sprint 4, which embedding model he uses, whether `ask` and `chat` with documents answer within 75 s on the 3B model, and his side of the calls as built (`[]` means no documents, `extract-tasks` without `message`, `chat` citations, `DELETE` for unknown ids).
 
 ## Changelog
 
@@ -483,6 +485,7 @@ Proposed internal calls (open question 6, all with `X-Internal-API-Key`, `X-Stud
 - 2026-11-26 (backend): decisions 8 (chat side of the AI call confirmed as built) and 9 (demo on a local network with a demo build of the app), taken for Person J. No change to the wire format.
 - 2026-11-26 (backend): new section [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26), taken for Person J: storage, upload checks, 50 documents per student (`409`), processing and its limits, delete (`404` for an unknown id), access, the explicit document list sent to the AI, `assistant/ask` rules, document extraction as a job, MCP `list_documents`; new open question 6 (Person Z).
 - 2026-11-26 (app): the task form sends `estimated_minutes` on create and edit, and `null` to clear it. Not part of the proposal confirm body. No change to the wire format.
+- 2026-11-27 (backend): Sprint 4 built as decided. Decision 9 changed: every proposal from a document gets the requested document as `source_document_id`. Citation `page` is for PDF only. The internal calls are written down as the backend calls them. Decided for Person J: his #45–#52 extras aren't added now, his review isn't required, and the demo runs on Person S's laptop (v0.5 decision 9). Open question 6 narrowed. No change to the app's wire format.
 
 **v0.4 (2026-11-24)**, after Person J's answers in issue #3 and Person Z's in issue #9:
 - Deadlines: new `due_date` (`"YYYY-MM-DD"`) for date-only deadlines on Task, TaskCreate, TaskUpdate, ProposedTask and the confirm body. The backend computes `due_at` from it. `null` clears it on PATCH.
