@@ -8,8 +8,8 @@ The AI service (`ai-service/`) sits behind the backend REST API (`Android App �
 
 ### Implementation Status by Sprint
 - **Sprint 2 (Current Baseline):** Deterministic intent detection and routing (`app/agents/chat_orchestrator.py`), natural-language task proposal extraction (`app/agents/task_extraction.py`), bounded conversation history (`app/chat_history.py`), read-only task retrieval via MCP (`app/mcp/client.py`), internal header authentication (`app/security.py`), and controlled upstream error handling (`app/errors.py`).
-- **Sprint 3 (Planned):** Study Planning Agent and workload/schedule optimization.
-- **Sprint 4 (Planned):** Academic Assistant Agent and RAG pipeline (PDF, DOCX, XLSX, OCR/vision, citations, and external web fallback).
+- **Sprint 3 (Planned):** Study Planning Advice (`POST /internal/v1/plan-advice`) providing task ordering, suggested study durations, and per-task rationales while the backend handles slot scheduling.
+- **Sprint 4 (Planned):** Document ingestion (`POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`) and grounded academic Q&A (`POST /internal/v1/ask`) over PDF, DOCX, XLSX, and OCR/scanned files.
 - **Sprint 5 (Planned):** Full multi-agent orchestration, agent handoffs, and end-to-end evaluation.
 
 ## 2. Overall Architecture
@@ -19,8 +19,8 @@ The system contains the following components:
 - **AI Orchestrator (`app/agents/chat_orchestrator.py`):** Analyzes student messages and bounded conversation history, determines required operations (`retrieve_tasks`, `extract_tasks`, or both), invokes the appropriate capabilities, and combines results into a structured `ChatResponse`.
 - **Task Extraction Agent (`app/agents/task_extraction.py`):** Extracts structured academic task proposals (`TaskProposal`) and warnings from natural-language input using local Ollama inference (`qwen2.5:3b`) and backend-supplied timezone/UTC context.
 - **MCP Client Layer (`app/mcp/client.py`):** Connects to the backend's streamable HTTP MCP server (`POST /internal/v1/mcp`) using read-only tools (`list_tasks`, `get_task`) to fetch existing student tasks.
-- **Study Planning Agent (Planned — Sprint 3):** Analyzes existing tasks, deadlines, priorities, estimated durations, and student availability to generate and adapt realistic study schedules.
-- **Academic Assistant Agent & RAG Pipeline (Planned — Sprint 4):** Processes uploaded academic documents (PDF, DOCX, XLSX, images/scans) and retrieves grounded, citation-backed answers, supplementing gaps with clearly distinguished external web sources.
+- **Study Planning Agent (Planned — Sprint 3):** Advises on study prioritization (`POST /internal/v1/plan-advice`) by analyzing existing tasks (`list_tasks`) and student availability (`get_availability`) to return a recommended task order, suggested study minutes, per-task rationales, and an overall summary, while the backend's deterministic scheduler places the sessions and enforces rules.
+- **Academic Assistant Agent & RAG Pipeline (Planned — Sprint 4):** Ingests uploaded academic documents synchronously (`POST /internal/v1/documents`) and answers document-grounded questions (`POST /internal/v1/ask`) with structured citations.
 
 Agents do not communicate directly with one another or access the backend database. All coordination flows through the orchestrator, and all persistence is owned by the backend.
 
@@ -49,40 +49,37 @@ Agents do not communicate directly with one another or access the backend databa
 
 ### 3.2 Study Planning Agent (Planned — Sprint 3)
 
-**Purpose:** Create and adapt study schedules based on the student's academic workload and availability.
+**Purpose:** Advise on task prioritization, study effort allocation, and workload rationale so the backend can schedule concrete study sessions.
 
 **Responsibilities:**
-- Analyze existing academic tasks, deadlines, priorities, and estimated task durations.
-- Consider the student's available study slots.
-- Distribute study sessions across available days without overloading the student.
-- Identify unschedulable tasks and explain why they cannot fit into available time.
-- Adapt existing plans when tasks or availability change.
+- Analyze existing open tasks, deadlines, priorities, and the student's free-time windows (`get_availability`).
+- Recommend a prioritized task order, suggested study minutes per task, a short rationale for each task, and an overall plan summary via `POST /internal/v1/plan-advice`.
+- Keep all calendar slot placement, overlap checks, and unscheduled-task rules in the backend's deterministic scheduler rather than asking the LLM to compute calendar slots.
 
-**Input:** Existing tasks (via MCP), task priorities/durations, and student availability.
+**Input:** Planning parameters (`POST /internal/v1/plan-advice`), open tasks (via MCP `list_tasks`), and student availability windows (via MCP `get_availability`).
 
-**Output:** Proposed study schedule and scheduling explanations returned to the backend for persistence.
+**Output:** Structured advice (`suggested order`, `minutes`, and `rationale` per task plus a `summary`) returned to the backend's scheduler.
 
 **Important rules:**
 - Do not invent task deadlines or availability.
-- Do not modify backend database records directly; return proposed schedules through the agreed backend interfaces.
+- Do not compute final calendar time slots or modify backend database records directly; the backend schedules sessions and owns persistence.
 
 ### 3.3 Academic Assistant Agent & RAG Pipeline (Planned — Sprint 4)
 
-**Purpose:** Answer academic questions using uploaded course materials, supplemented by external web search when document context is insufficient.
+**Purpose:** Ingest uploaded course materials and answer academic questions grounded strictly in those documents.
 
 **Responsibilities:**
-- Ingest PDF, DOCX, XLSX, and image/scanned academic files (using OCR/vision processing where needed).
+- Accept synchronous multipart file uploads (`POST /internal/v1/documents`) for PDF, DOCX, XLSX, and scanned/image files (using OCR where needed), returning `200 {"page_count", "warnings"}` or `422 {"error_message"}`, and remove indexed chunks on `DELETE /internal/v1/documents/{document_id}`.
 - Chunk and embed content using a configurable local embedding model (e.g., `nomic-embed-text`).
-- Retrieve relevant chunks with document name and page/section citations.
-- Supplement insufficient document coverage with external web sources.
+- Answer document questions via `POST /internal/v1/ask` (`{"status", "answer", "citations", "warnings"}`) with page/section/sheet citations, returning `status: "insufficient_evidence"` deterministically when retrieved similarity falls below threshold.
 
-**Input:** Student question, conversation context, and `document_ids`.
+**Input:** Multipart file upload for ingestion (`POST /internal/v1/documents`), or student question, `document_ids`, and conversation context for Q&A (`POST /internal/v1/ask` and `POST /internal/v1/chat`).
 
-**Output:** Grounded answer with structured `citations` and clear source attribution.
+**Output:** Ingestion metadata (`page_count`, `warnings`) or grounded answer with structured `status`, `citations`, and `warnings`.
 
 **Important rules:**
-- Clearly distinguish information retrieved from uploaded documents, external web sources, and unverified knowledge.
-- Never attribute external or general knowledge to an uploaded student document.
+- Ground answers strictly in the student's selected `document_ids`; never attribute external or general knowledge to an uploaded student document.
+- Automatic web-search citations are out of scope until a web-citation schema is agreed upon in the API contract.
 
 ## 4. AI Orchestrator
 
@@ -164,19 +161,20 @@ Examples of multi-agent routing across Sprints 2–5:
 
 The AI service acts strictly as an **MCP client** (`mcp==2.3.0` over `httpx2` streamable HTTP); the backend owns and exposes the MCP server at `/internal/v1/mcp`.
 
-### 6.1 Current Read-Only MCP Tools (Sprint 2)
+### 6.1 Current Read-Only MCP Tools (Available on `main`)
 
 | Tool | Arguments | Purpose |
 |---|---|---|
 | `list_tasks` | `status?`, `course?`, `limit?` | Retrieve the authenticated student's existing tasks and total count |
 | `get_task` | `task_id` | Retrieve details for a single task belonging to the authenticated student |
+| `get_availability` | — | Retrieve the authenticated student's local `HH:MM` free-time windows (`uses_default` when unset) |
 
 - **Security isolation:** Student identity is passed exclusively via authenticated HTTP headers (`X-Student-ID`), never as an LLM-controlled tool argument, preventing prompt injection from accessing another student's data.
 - **No write tools:** Task creation, updates, and deletion are not exposed as write MCP tools; new tasks use the proposal-and-confirmation flow through the backend REST API.
 
-### 6.2 Planned Backend / Scheduling Interfaces (Sprints 3–4)
+### 6.2 Planned Backend / AI Service Interfaces (Sprints 3–4)
 
-In Sprints 3 and 4, study schedule persistence and document chunk retrieval will follow the same strict separation of concerns: the AI service generates intelligence and proposals, while the backend enforces business rules and owns PostgreSQL persistence.
+In Sprints 3 and 4, study planning advice (`POST /internal/v1/plan-advice`) and document ingestion/Q&A (`POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`, `POST /internal/v1/ask`) follow the same separation of concerns: the AI service returns structured advice and document-grounded answers, while the backend enforces scheduling rules and owns PostgreSQL persistence.
 
 ## 7. Reliability & Error Handling
 
