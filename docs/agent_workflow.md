@@ -167,7 +167,7 @@ The AI service acts strictly as an **MCP client** (`mcp==2.3.0` over `httpx2` st
 |---|---|---|
 | `list_tasks` | `status?`, `course?`, `limit?` | Retrieve the authenticated student's existing tasks and total count |
 | `get_task` | `task_id` | Retrieve details for a single task belonging to the authenticated student |
-| `get_availability` | — | Retrieve the authenticated student's local `HH:MM` free-time windows (`uses_default` when unset) |
+| `get_availability` | — | Retrieve the authenticated student's local `HH:MM` free-time windows (`uses_default` when unset). On the backend MCP server now; added to the AI client's `ALLOWED_TOOLS` in Sprint 3 |
 
 - **Security isolation:** Student identity is passed exclusively via authenticated HTTP headers (`X-Student-ID`), never as an LLM-controlled tool argument, preventing prompt injection from accessing another student's data.
 - **No write tools:** Task creation, updates, and deletion are not exposed as write MCP tools; new tasks use the proposal-and-confirmation flow through the backend REST API.
