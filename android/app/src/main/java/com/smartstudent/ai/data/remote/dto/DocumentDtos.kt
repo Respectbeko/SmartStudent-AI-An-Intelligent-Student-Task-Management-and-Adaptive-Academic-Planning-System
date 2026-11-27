@@ -46,7 +46,7 @@ enum class AnswerStatusDto {
 data class CitationDto(
     @SerialName("document_id") val documentId: String,
     @SerialName("document_name") val documentName: String,
-    /** 1-based page for PDF and DOCX; null when pages don't apply. */
+    /** 1-based page, PDF only (contract; the backend sets it to null for other types); DOCX uses [location]. */
     val page: Int? = null,
     /** v0.2: human-readable position when [page] doesn't apply, e.g. "Sheet 'Grades', rows 4–9". */
     val location: String? = null,

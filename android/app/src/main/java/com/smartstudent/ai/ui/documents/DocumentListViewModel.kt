@@ -236,10 +236,16 @@ class DocumentListViewModel(
     }
 }
 
-/** Upload refusals from the backend (contract: `413`, `415`, `409` at 50 documents) in the student's words. */
+/**
+ * Upload refusals from the backend (contract: `413`, `415`, `409` at 50 documents) in the student's words. The
+ * backend's own `detail` wins: one `415` means "not a supported type", another "the content doesn't match its type"
+ * (e.g. a Word file renamed to `.pdf`) or "too large once unpacked", which the generic text would get wrong.
+ */
 internal fun Throwable.toUploadMessage(): UserMessage = when {
-    this is AppException.Server && code == 413 -> UserMessage.FileTooLarge
-    this is AppException.Server && code == 415 -> UserMessage.FileTypeUnsupported
-    this is AppException.Conflict -> userMessage?.takeIf { it.isNotBlank() }?.let(UserMessage::Text) ?: UserMessage.DocumentLimitReached
+    this is AppException.Server && code == 413 -> backendText(userMessage) ?: UserMessage.FileTooLarge
+    this is AppException.Server && code == 415 -> backendText(userMessage) ?: UserMessage.FileTypeUnsupported
+    this is AppException.Conflict -> backendText(userMessage) ?: UserMessage.DocumentLimitReached
     else -> toUserMessage()
 }
+
+private fun backendText(detail: String?): UserMessage? = detail?.takeIf { it.isNotBlank() }?.let(UserMessage::Text)

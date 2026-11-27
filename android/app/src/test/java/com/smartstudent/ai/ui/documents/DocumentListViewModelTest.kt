@@ -239,7 +239,12 @@ class DocumentListViewModelTest {
     fun `backend upload refusals are explained`() = runTest {
         val cases = listOf(
             AppException.Server(code = 413) to UserMessage.FileTooLarge,
-            AppException.Server("Unsupported", code = 415) to UserMessage.FileTypeUnsupported,
+            AppException.Server(code = 415) to UserMessage.FileTypeUnsupported,
+            AppException.Server("  ", code = 415) to UserMessage.FileTypeUnsupported,
+            // The backend's 415s differ (backend/app/uploads.py), so its detail is shown as it is.
+            AppException.Server(TYPE_MISMATCH, code = 415) to UserMessage.Text(TYPE_MISMATCH),
+            AppException.Server(UNPACKS_TOO_LARGE, code = 415) to UserMessage.Text(UNPACKS_TOO_LARGE),
+            AppException.Server(TOO_LARGE, code = 413) to UserMessage.Text(TOO_LARGE),
             AppException.Conflict("You have 50 documents.") to UserMessage.Text("You have 50 documents."),
             AppException.Conflict() to UserMessage.DocumentLimitReached,
             AppException.Network() to UserMessage.Network,
@@ -291,3 +296,8 @@ class DocumentListViewModelTest {
         assertFalse(vm.uiState.value.isRefreshing)
     }
 }
+
+// The backend's upload refusal texts (backend/app/uploads.py).
+private const val TYPE_MISMATCH = "This file's content doesn't match its type, so it can't be uploaded."
+private const val UNPACKS_TOO_LARGE = "This file is too large once unpacked, so it can't be read."
+private const val TOO_LARGE = "This file is larger than 10 MB. Choose a smaller file."
