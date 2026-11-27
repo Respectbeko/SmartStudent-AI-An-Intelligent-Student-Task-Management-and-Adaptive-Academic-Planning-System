@@ -1286,6 +1286,7 @@ def test_the_processor_thread_survives_an_unexpected_error(
     processor = api.app.state.documents  # type: ignore[attr-defined]
     real_process = processor.process
     second_queued = threading.Event()
+    second_done = threading.Event()
     calls = 0
 
     def first_one_escapes(document_id: uuid.UUID) -> None:
@@ -1295,7 +1296,10 @@ def test_the_processor_thread_survives_an_unexpected_error(
         if calls == 1:
             second_queued.wait(5)
             raise RuntimeError("database down")
-        real_process(document_id)
+        try:
+            real_process(document_id)
+        finally:
+            second_done.set()
 
     monkeypatch.setattr(processor, "process", first_one_escapes)
     processor.inline = False
@@ -1303,9 +1307,9 @@ def test_the_processor_thread_survives_an_unexpected_error(
     broken = uploaded(api, ada)
     fine = uploaded(api, ada)  # queued while the thread is busy, so it isn't restarted
     second_queued.set()
-    deadline = time.monotonic() + 10
-    while get_doc(api, ada, fine["id"])["status"] == "processing" and time.monotonic() < deadline:
-        time.sleep(0.02)
+    # Wait without reading: on SQLite the tests share one connection, so a
+    # request while the processor writes could undo the processor's update.
+    assert second_done.wait(10), "the processor thread didn't take the next document"
 
     assert get_doc(api, ada, fine["id"])["status"] == "ready"
     assert get_doc(api, ada, broken["id"])["status"] == "processing"  # until reported stale
