@@ -57,8 +57,19 @@ def create_app(
             except Exception:
                 logger.exception("retrying document deletions failed")
 
+    def resume_documents() -> None:
+        # Documents that were waiting for their turn when the backend stopped.
+        try:
+            resumed = app.state.documents.resume()
+        except Exception:
+            logger.exception("queueing the waiting documents again failed")
+            return
+        if resumed:
+            logger.info("queued %d waiting documents again", resumed)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await run_in_threadpool(resume_documents)
         retries = asyncio.create_task(retry_document_deletions())
         try:
             # The MCP transport needs its task group running while the app serves.

@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.ai_client import INSUFFICIENT_EVIDENCE, AIClient, SourceDocument, clean_citations, parse_answer
 from app.config import Settings
+from app.main import create_app
 from app.documents import PROCESSING_FAILED, retry_deletions
 from app.models import Document, DocumentStatus, Job, JobStatus, PendingDocumentDeletion, Student
 from app.task_extraction import (
@@ -192,13 +193,15 @@ def me(api: TestClient, headers: dict[str, str]) -> str:
 def add_document(
     engine: Engine, email: str, status: DocumentStatus = DocumentStatus.READY, *,
     name: str = "lecture.pdf", pages: int | None = 10, uploaded_at: datetime = NOW,
+    kind: str = PDF, started_at: datetime | None = None,
 ) -> str:
     with Session(engine) as session:
         student = session.scalar(select(Student).where(Student.email == email))
         assert student is not None
         document = Document(
-            student_id=student.id, filename=name, content_type=PDF, file_path="x",
+            student_id=student.id, filename=name, content_type=kind, file_path="x",
             file_size_bytes=1, status=status, page_count=pages, uploaded_at=uploaded_at,
+            processing_started_at=started_at,
         )
         session.add(document)
         session.commit()
@@ -573,21 +576,108 @@ def test_a_pdf_keeps_the_backends_page_count(api: TestClient, ada: dict[str, str
 def test_a_document_processing_too_long_is_reported_failed(
     api: TestClient, ada: dict[str, str], engine: Engine, clock: Clock
 ) -> None:
-    waiting = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=NOW - timedelta(minutes=14))
-    stuck = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=NOW - timedelta(minutes=15))
+    long_ago = NOW - timedelta(hours=1)
+    working = add_document(
+        engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=long_ago, started_at=NOW - timedelta(minutes=14)
+    )
+    stuck = add_document(
+        engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=long_ago, started_at=NOW - timedelta(minutes=15)
+    )
 
-    assert get_doc(api, ada, waiting)["status"] == "processing"
+    assert get_doc(api, ada, working)["status"] == "processing"
     listed = {d["id"]: d for d in api.get(DOCS, headers=ada).json()}
     assert (listed[stuck]["status"], listed[stuck]["error_message"]) == ("failed", PROCESSING_FAILED)
 
     clock.now = NOW + timedelta(minutes=1)
-    assert get_doc(api, ada, waiting)["status"] == "failed"
+    assert get_doc(api, ada, working)["status"] == "failed"
+
+
+def store_file(settings: Settings) -> None:
+    """The stored file of the documents add_document creates (`file_path` "x")."""
+    settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    (settings.UPLOAD_DIR / "x").write_bytes(pdf_bytes(pages=2))
+
+
+def restarted_app(api: TestClient, clock: Clock) -> Any:
+    """A second app on the same database, as after a restart (a lifespan runs once per app)."""
+    app = create_app(api.app.state.settings, ai_client=api.app.state.ai_client)  # type: ignore[attr-defined]
+    app.state.session_factory = api.app.state.session_factory  # type: ignore[attr-defined]
+    app.state.clock = clock
+    app.state.documents.inline = True
+    return app
+
+
+def test_waiting_for_its_turn_doesnt_count_towards_the_15_minutes(
+    api: TestClient, ada: dict[str, str], engine: Engine, fake_ai: FakeAIService, clock: Clock, settings: Settings
+) -> None:
+    store_file(settings)
+    # Queued behind slow documents: uploaded 40 minutes ago, not started yet.
+    waiting = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=NOW - timedelta(minutes=40))
+
+    assert get_doc(api, ada, waiting)["status"] == "processing"
+    assert api.get(DOCS, headers=ada).json()[0]["status"] == "processing"
+
+    api.app.state.documents.process(uuid.UUID(waiting))  # type: ignore[attr-defined]  # its turn
+
+    assert [r.url.path for r in fake_ai.requests] == [AI_DOCS]
+    assert get_doc(api, ada, waiting)["status"] == "ready"
+
+
+def test_a_document_that_never_got_its_turn_is_failed_after_a_day(
+    api: TestClient, ada: dict[str, str], engine: Engine, clock: Clock, settings: Settings
+) -> None:
+    uploaded_at = NOW - timedelta(hours=settings.DOCUMENT_QUEUE_STALE_HOURS) + timedelta(seconds=1)
+    lost = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=uploaded_at)
+
+    assert get_doc(api, ada, lost)["status"] == "processing"
+    clock.now = NOW + timedelta(seconds=1)
+    failed = get_doc(api, ada, lost)
+    assert (failed["status"], failed["error_message"]) == ("failed", PROCESSING_FAILED)
+
+
+def test_waiting_documents_are_queued_again_when_the_backend_starts(
+    api: TestClient, ada: dict[str, str], engine: Engine, fake_ai: FakeAIService, clock: Clock, settings: Settings
+) -> None:
+    store_file(settings)
+    older = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=NOW - timedelta(minutes=30))
+    newer = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=NOW - timedelta(minutes=20))
+    # Interrupted while being processed: left to the 15-minute rule, not sent again.
+    interrupted = add_document(
+        engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=NOW - timedelta(minutes=30),
+        started_at=NOW - timedelta(minutes=5),
+    )
+    ready = add_document(engine, "ada@uni.edu")
+
+    with TestClient(restarted_app(api, clock)):
+        pass
+
+    sent = [multipart_fields(r)["document_id"] for r in fake_ai.requests if r.url.path == AI_DOCS]
+    assert sent == [older, newer]
+    assert get_doc(api, ada, older)["status"] == "ready"
+    assert get_doc(api, ada, newer)["status"] == "ready"
+    assert get_doc(api, ada, interrupted)["status"] == "processing"
+    assert get_doc(api, ada, ready)["status"] == "ready"
+
+
+def test_a_failing_resume_doesnt_stop_the_backend_starting(
+    api: TestClient, clock: Clock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def database_down() -> int:
+        raise RuntimeError("database down")
+
+    app = restarted_app(api, clock)
+    monkeypatch.setattr(app.state.documents, "resume", database_down)
+
+    with TestClient(app) as restarted:
+        assert restarted.get("/api/v1/health").status_code == 200
+    assert "queueing the waiting documents again failed" in caplog.text
 
 
 def test_a_document_that_waited_too_long_for_its_turn_isnt_sent(
-    api: TestClient, ada: dict[str, str], engine: Engine, fake_ai: FakeAIService
+    api: TestClient, ada: dict[str, str], engine: Engine, fake_ai: FakeAIService, settings: Settings
 ) -> None:
-    stuck = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=NOW - timedelta(minutes=20))
+    uploaded_at = NOW - timedelta(hours=settings.DOCUMENT_QUEUE_STALE_HOURS)
+    stuck = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=uploaded_at)
 
     api.app.state.documents.process(uuid.UUID(stuck))  # type: ignore[attr-defined]
 
@@ -770,6 +860,29 @@ def test_ask_checks_the_citations(api: TestClient, ada: dict[str, str], engine: 
          "excerpt": "Odd page."},
         {"document_id": sheet, "document_name": "grades.xlsx", "page": None,
          "location": ("Sheet 'Grades', rows 4–9 " + "y" * 300)[:200], "excerpt": "z" * 500},
+    ]
+
+
+def test_only_pdf_citations_keep_a_page(
+    api: TestClient, ada: dict[str, str], engine: Engine, fake_ai: FakeAIService
+) -> None:
+    # The AI service answers a page_count for DOCX, but a citation's page is for PDFs only.
+    notes = add_document(engine, "ada@uni.edu", name="notes.docx", pages=12, kind=DOCX)
+    lecture = add_document(engine, "ada@uni.edu", name="lecture.pdf", pages=12)
+    fake_ai.routes[("POST", AI_ASK)] = (200, {
+        "status": "answered",
+        "answer": "Text",
+        "citations": [
+            citation(notes, page=3, location="Section 2", excerpt="From the notes."),
+            citation(lecture, page=3, excerpt="From the lecture."),
+        ],
+    })
+
+    body = ask(api, ada).json()
+
+    assert [(c["document_id"], c["page"], c["location"]) for c in body["citations"]] == [
+        (notes, None, "Section 2"),
+        (lecture, 3, None),
     ]
 
 
@@ -1052,7 +1165,10 @@ def test_mcp_lists_only_the_students_own_document_metadata(
     api: TestClient, ada: dict[str, str], bob: dict[str, str], engine: Engine, clock: Clock
 ) -> None:
     ready = add_document(engine, "ada@uni.edu", name="lecture.pdf", pages=10)
-    stuck = add_document(engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    an_hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+    stuck = add_document(
+        engine, "ada@uni.edu", DocumentStatus.PROCESSING, uploaded_at=an_hour_ago, started_at=an_hour_ago
+    )
     add_document(engine, "bob@uni.edu", name="bobs.pdf")
 
     listed = call(api, me(api, ada), "list_documents")

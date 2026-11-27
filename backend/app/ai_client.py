@@ -150,7 +150,9 @@ class ChatTurn:
 
 @dataclass(frozen=True)
 class SourceDocument:
-    """A document the AI may use, as the backend knows it."""
+    """A document the AI may use, as the backend knows it. `page_count` is the
+    highest page a citation may name: null for anything but a PDF, since a
+    citation's `page` is for PDFs only (DOCX uses `location`)."""
 
     id: uuid.UUID
     name: str

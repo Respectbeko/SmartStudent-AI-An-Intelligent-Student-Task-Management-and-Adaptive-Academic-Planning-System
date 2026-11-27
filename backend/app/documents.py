@@ -10,8 +10,12 @@ document at a time per backend (one Ollama):
    AI_DOCUMENT_TIMEOUT_SECONDS); for DOCX its `page_count` is used;
 3. the document becomes `ready`, or `failed` with a student-readable message.
 
-A document still `processing` DOCUMENT_STALE_MINUTES after it was uploaded
-(or after processing started) is reported as `failed`, e.g. after a restart.
+A document still `processing` DOCUMENT_STALE_MINUTES after processing started
+is reported as `failed`, e.g. after a restart. The time spent waiting for its
+turn doesn't count: with one document at a time and a 10-minute AI timeout, a
+few uploads in a row can wait longer than that. Documents still waiting when
+the backend starts are queued again (`resume`), and one that somehow never got
+its turn is reported as `failed` after DOCUMENT_QUEUE_STALE_HOURS.
 
 Deletion (5): the row and the file go at once; the AI service is then asked
 to delete the chunks. Until it confirms, a PendingDocumentDeletion row stays
@@ -75,8 +79,10 @@ def parse_id(raw: str) -> uuid.UUID | None:
 def is_stale(document: Document, now: datetime, settings: Settings) -> bool:
     if document.status is not DocumentStatus.PROCESSING:
         return False
-    since = document.processing_started_at or document.uploaded_at
-    return since <= now - timedelta(minutes=settings.DOCUMENT_STALE_MINUTES)
+    if document.processing_started_at is not None:
+        return document.processing_started_at <= now - timedelta(minutes=settings.DOCUMENT_STALE_MINUTES)
+    # Still waiting for its turn (see the module docstring).
+    return document.uploaded_at <= now - timedelta(hours=settings.DOCUMENT_QUEUE_STALE_HOURS)
 
 
 def fail_stale(documents: Iterable[Document], now: datetime, settings: Settings) -> bool:
@@ -140,7 +146,12 @@ def ready_documents(
 
 
 def as_sources(documents: Iterable[Document]) -> list[SourceDocument]:
-    return [SourceDocument(id=d.id, name=d.filename, page_count=d.page_count) for d in documents]
+    # Citation pages are for PDFs only: a DOCX's page_count (from the AI
+    # service) mustn't let its citations name a page.
+    return [
+        SourceDocument(id=d.id, name=d.filename, page_count=d.page_count if d.content_type == PDF else None)
+        for d in documents
+    ]
 
 
 def still_ready(db: Session, student_id: uuid.UUID, sources: list[SourceDocument]) -> list[SourceDocument]:
@@ -255,6 +266,22 @@ class DocumentProcessor:
                 self._thread = threading.Thread(target=self._loop, name="document-processor", daemon=True)
                 self._thread.start()
 
+    def resume(self) -> int:
+        """Queues the documents that were waiting for their turn when the
+        backend stopped (oldest first). Returns how many."""
+        with self._open_session() as session:
+            waiting = list(
+                session.scalars(
+                    select(Document.id)
+                    .where(Document.status == DocumentStatus.PROCESSING, Document.processing_started_at.is_(None))
+                    .order_by(Document.uploaded_at, Document.id)
+                )
+            )
+            session.commit()
+        for document_id in waiting:
+            self.submit(document_id)
+        return len(waiting)
+
     def _loop(self) -> None:
         while True:
             document_id = self._queue.get()
@@ -289,7 +316,7 @@ class DocumentProcessor:
             if document is None or document.status is not DocumentStatus.PROCESSING:
                 return
             now = clock()
-            if fail_stale([document], now, settings):  # waited too long for its turn
+            if fail_stale([document], now, settings):  # waited DOCUMENT_QUEUE_STALE_HOURS
                 session.commit()
                 return
             document.processing_started_at = now
