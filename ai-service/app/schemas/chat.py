@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.common import TimeContextModel
+from app.schemas.documents import Citation
 from app.schemas.proposal import TaskProposal
 
 
@@ -22,5 +23,7 @@ class ChatRequest(TimeContextModel):
 class ChatResponse(BaseModel):
     content: str
     proposals: list[TaskProposal] = Field(default_factory=list)
-    citations: list[dict] = Field(default_factory=list)
+    # What a document-grounded answer rests on (Sprint 4); the same shape as
+    # `ask`'s citations.
+    citations: list[Citation] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

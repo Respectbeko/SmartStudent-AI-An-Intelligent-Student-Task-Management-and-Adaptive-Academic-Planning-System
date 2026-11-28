@@ -1,6 +1,6 @@
 # SmartStudent AI — RAG Pipeline Architecture
 
-> **Current Implementation Status (Sprint 2):** Planned for **Sprint 4**. In Sprint 2 there is no `ai-service/app/rag/` code yet; `ChatRequest.document_ids` / `ChatResponse.citations` (`[]`) are reserved in `app/schemas/chat.py` to match the backend API contract. Document ingestion, OCR/vision, embeddings, and retrieval are not yet implemented.
+> **Current Implementation Status (Sprint 4):** Document ingestion (`POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`), text/table/OCR extraction (`PDF`, `DOCX`, `XLSX`, `PNG`, `JPEG`), chunking, `nomic-embed-text` embeddings, ChromaDB storage with `student_id` + `document_id` tenant isolation, citation-backed Q&A (`POST /internal/v1/ask`), document-grounded chat (`POST /internal/v1/chat` with `citations`), and document task extraction (`POST /internal/v1/extract-tasks` with `document_id` and `evidence`) are implemented in `ai-service/app/rag/`. Multimodal vision interpretation for complex diagrams/charts remains optional future work.
 
 ## 1. Purpose and Scope
 
