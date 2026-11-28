@@ -117,7 +117,7 @@ def _answer(**overrides) -> str:
         "tasks": [
             {
                 "task_id": EXAM_ID,
-                "minutes": 60,
+                "minutes": 240,
                 "rationale": "High priority, so it comes first.",
             }
         ],
@@ -408,6 +408,10 @@ def test_the_token_limit_is_capped(monkeypatch):
         ("Medium priority project.", "high", False),
         ("Lowest priority task.", "medium", False),
         ("Urgent priority.", "low", False),
+        # Seen live: "Mid priority exam" for a high-priority midterm.
+        ("Mid priority exam.", "high", False),
+        ("Mid-priority quiz.", "medium", True),
+        ("Middle priority task.", "low", False),
     ],
 )
 def test_a_rationale_must_name_its_own_priority(
@@ -601,7 +605,7 @@ def test_unknown_and_duplicate_task_ids_are_dropped(monkeypatch):
         monkeypatch,
         _answer(
             tasks=[
-                {"task_id": EXAM_ID, "minutes": 60, "rationale": "First."},
+                {"task_id": EXAM_ID, "minutes": 240, "rationale": "First."},
                 # Twice, and an id that is not in the request.
                 {"task_id": EXAM_ID, "minutes": 30, "rationale": "Again."},
                 {
@@ -620,7 +624,7 @@ def test_unknown_and_duplicate_task_ids_are_dropped(monkeypatch):
     )
 
     assert [(item.task_id, item.minutes) for item in response.tasks] == [
-        (EXAM_ID, 60)
+        (EXAM_ID, 240)
     ]
 
 
@@ -666,7 +670,7 @@ def test_missing_tasks_are_appended_in_order(monkeypatch):
     assert [item.rationale for item in response.tasks[1:]] == [None] * 3
     # Only the model's own minutes; the rest are left to the backend's
     # fallback by priority.
-    assert [item.minutes for item in response.tasks] == [60, None, None, None]
+    assert [item.minutes for item in response.tasks] == [240, None, None, None]
 
 
 def test_the_students_own_estimate_wins(monkeypatch):
@@ -687,12 +691,16 @@ def test_the_students_own_estimate_wins(monkeypatch):
 @pytest.mark.parametrize(
     ("advised", "expected"),
     [
-        (5, 15),
-        (0, 15),
         (5000, 1440),
         (1441, 1440),
-        (90, 90),
-        ("75", 75),
+        (240, 240),
+        ("200", 200),
+        (180, 180),
+        # Below the backend's 180 for a high task: its fallback applies.
+        (179, None),
+        (15, None),
+        (5, None),
+        (0, None),
         # Unusable minutes are no answer: the backend's fallback applies.
         ("not a number", None),
         (None, None),
@@ -712,6 +720,37 @@ def test_minutes_are_clamped_or_fall_back(monkeypatch, advised, expected):
         _request(),
         free_times=[],
         tasks=[_task()],
+    )
+
+    assert response.tasks[0].minutes == expected
+
+
+@pytest.mark.parametrize(
+    ("priority", "advised", "expected"),
+    [
+        ("high", 120, None),
+        ("medium", 119, None),
+        ("medium", 120, 120),
+        ("low", 59, None),
+        ("low", 60, 60),
+        ("Low", 90, 90),
+        # No fallback known for this priority: only the 15-1440 clamp.
+        ("someday", 5, 15),
+        ("someday", 45, 45),
+    ],
+)
+def test_minutes_below_the_backends_fallback_are_dropped(
+    monkeypatch, priority, advised, expected
+):
+    _fake_ollama(
+        monkeypatch,
+        _answer(tasks=[{"task_id": EXAM_ID, "minutes": advised}]),
+    )
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(),
+        free_times=[],
+        tasks=[_task(priority=priority)],
     )
 
     assert response.tasks[0].minutes == expected
