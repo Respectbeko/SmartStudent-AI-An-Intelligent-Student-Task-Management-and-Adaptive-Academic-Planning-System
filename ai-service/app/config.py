@@ -16,6 +16,17 @@ def _env_seconds(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def _env_int(name: str, default: int) -> int:
+    """A positive whole number, falling back to `default` if invalid."""
+
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+    return value if value > 0 else default
+
+
 OLLAMA_BASE_URL = os.getenv(
     "OLLAMA_BASE_URL",
     "http://127.0.0.1:11434"
@@ -50,3 +61,25 @@ MCP_TIMEOUT_SECONDS = _env_seconds("MCP_TIMEOUT_SECONDS", 10.0)
 # Planning advice (Sprint 3) must finish before the backend's 60 seconds,
 # so the model call has to fail first.
 PLAN_ADVICE_TIMEOUT_SECONDS = _env_seconds("PLAN_ADVICE_TIMEOUT_SECONDS", 50.0)
+
+# --- Documents (Sprint 4, contract "Backend decisions (Sprint 4)") ---------
+
+# Embeddings go through Ollama, so the model is pulled once on every machine:
+# `ollama pull nomic-embed-text`.
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
+
+# ChromaDB keeps the document chunks on disk, next to the service.
+CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "./data/chroma")
+
+# One embedding call per batch; the document is ingested in one job.
+EMBEDDING_TIMEOUT_SECONDS = _env_seconds("EMBEDDING_TIMEOUT_SECONDS", 60.0)
+
+# Chunking, in tokens (about 4 characters each), with a little overlap so a
+# sentence split across two chunks is still found.
+CHUNK_SIZE_TOKENS = _env_int("CHUNK_SIZE_TOKENS", 500)
+CHUNK_OVERLAP_TOKENS = _env_int("CHUNK_OVERLAP_TOKENS", 100)
+
+# Upload limits the backend already checks, checked again here so a document
+# never ends half-ingested: 100 pages (PDF and DOCX) and about 20 megapixels.
+MAX_DOCUMENT_PAGES = _env_int("MAX_DOCUMENT_PAGES", 100)
+MAX_IMAGE_PIXELS = _env_int("MAX_IMAGE_PIXELS", 20_000_000)

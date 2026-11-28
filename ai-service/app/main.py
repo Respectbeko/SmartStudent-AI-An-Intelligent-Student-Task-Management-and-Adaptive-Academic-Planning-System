@@ -1,7 +1,8 @@
 import logging
+import uuid
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Form, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -24,7 +25,10 @@ from app.agents.workflow import (
     run_chat_workflow,
 )
 from app.errors import UpstreamServiceError
+from app.rag import delete_document, extractors, ingest_document
+from app.rag.extractors import DocumentParseError
 from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.documents import IngestDocumentResponse
 from app.schemas.extraction import ExtractTasksRequest, ExtractTasksResponse
 from app.schemas.plan_advice import PlanAdviceRequest, PlanAdviceResponse
 from app.security import InternalCaller, require_internal_caller
@@ -53,6 +57,25 @@ async def upstream_service_error_handler(
     return JSONResponse(
         status_code=503,
         content={"detail": error.detail},
+    )
+
+
+@app.exception_handler(DocumentParseError)
+async def document_parse_error_handler(
+    request: Request,
+    error: DocumentParseError,
+) -> JSONResponse:
+    """A `422` the backend shows the student as the document's error.
+
+    The message is one plain sentence from the extractor; nothing about the
+    file or the internals is added here.
+    """
+
+    message = " ".join(str(error).split())[: extractors.MESSAGE_MAX - 1]
+
+    return JSONResponse(
+        status_code=422,
+        content={"error_message": message},
     )
 
 
@@ -151,3 +174,70 @@ async def plan_advice_endpoint(
         free_times=free_times,
         tasks=tasks,
     )
+
+
+def _document_id(raw: str) -> str:
+    """The document id from the request, or a student-readable `422`."""
+
+    try:
+        return str(uuid.UUID(raw.strip()))
+    except (ValueError, AttributeError):
+        raise DocumentParseError(extractors.UNREADABLE_DOCUMENT) from None
+
+
+@app.post(
+    "/internal/v1/documents",
+    response_model=IngestDocumentResponse,
+)
+async def ingest_document_endpoint(
+    file: UploadFile,
+    document_id: Annotated[str, Form()],
+    filename: Annotated[str, Form()],
+    content_type: Annotated[str, Form()],
+    caller: Annotated[InternalCaller, Depends(require_internal_caller)],
+) -> IngestDocumentResponse:
+    """Read, chunk, embed and store one of the student's documents (Sprint 4).
+
+    Identity comes from the authenticated header, never from the form. A file
+    that can't be read is a `422` with the reason; a failure of the model or
+    the store is a `503`.
+    """
+
+    document_uuid = _document_id(document_id)
+    content = await file.read()
+
+    page_count, warnings = await run_in_threadpool(
+        ingest_document,
+        content=content,
+        content_type=content_type,
+        filename=filename,
+        student_id=caller.student_id,
+        document_id=document_uuid,
+    )
+
+    return IngestDocumentResponse(
+        page_count=page_count,
+        warnings=warnings,
+    )
+
+
+@app.delete("/internal/v1/documents/{document_id}")
+async def delete_document_endpoint(
+    document_id: str,
+    caller: Annotated[InternalCaller, Depends(require_internal_caller)],
+) -> Response:
+    """Delete one document's chunks (Sprint 4).
+
+    Always `204`, also for an id that was never ingested: the backend counts
+    a delete as done, and it must be safe to repeat.
+    """
+
+    document_uuid = _document_id(document_id)
+
+    await run_in_threadpool(
+        delete_document,
+        student_id=caller.student_id,
+        document_id=document_uuid,
+    )
+
+    return Response(status_code=204)
