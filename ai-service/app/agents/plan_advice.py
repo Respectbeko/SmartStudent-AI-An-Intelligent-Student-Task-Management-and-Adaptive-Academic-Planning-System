@@ -512,6 +512,12 @@ def _deterministic_order(tasks: list[PlanTaskInput]) -> list[PlanTaskInput]:
     )
 
 
+# Shared with the chat workflow's Task Agent (app/agents/workflow.py).
+open_tasks = _open_tasks
+tasks_from_mcp = _tasks_from_mcp
+deterministic_order = _deterministic_order
+
+
 def _parse_advice(raw: str, tasks: list[PlanTaskInput]) -> tuple[
     list[TaskAdviceItem], str | None
 ]:

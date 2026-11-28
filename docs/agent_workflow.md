@@ -7,22 +7,22 @@ SmartStudent AI uses a modular, orchestrator-coordinated architecture to help un
 The AI service (`ai-service/`) sits behind the backend REST API (`Android App → Backend REST API → Python AI Service`) and coordinates specialized components through a central orchestrator.
 
 ### Implementation Status by Sprint
-- **Sprint 2 (Current Baseline):** Deterministic intent detection and routing (`app/agents/chat_orchestrator.py`), natural-language task proposal extraction (`app/agents/task_extraction.py`), bounded conversation history (`app/chat_history.py`), read-only task retrieval via MCP (`app/mcp/client.py`), internal header authentication (`app/security.py`), and controlled upstream error handling (`app/errors.py`).
-- **Sprint 3 (Planned):** Study Planning Advice (`POST /internal/v1/plan-advice`) providing task ordering, suggested study durations, and per-task rationales while the backend handles slot scheduling.
+- **Sprint 2 (Implemented):** Deterministic intent detection and routing (`app/agents/chat_orchestrator.py`), natural-language task proposal extraction (`app/agents/task_extraction.py`), bounded conversation history (`app/chat_history.py`), read-only task retrieval via MCP (`app/mcp/client.py`), internal header authentication (`app/security.py`), and controlled upstream error handling (`app/errors.py`).
+- **Sprint 3 (Implemented):** Study Planning Advice (`POST /internal/v1/plan-advice`, `app/agents/plan_advice.py`) providing task ordering, suggested study minutes, and per-task rationales while the backend handles slot scheduling; the chat's multi-agent workflow (`app/agents/workflow.py`, section 4.3) with a shared workflow state and the Task Agent → Planning Agent handoff for planning requests.
 - **Sprint 4 (Planned):** Document ingestion (`POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`) and grounded academic Q&A (`POST /internal/v1/ask`) over PDF, DOCX, XLSX, and OCR/scanned files.
-- **Sprint 5 (Planned):** Full multi-agent orchestration, agent handoffs, and end-to-end evaluation.
+- **Sprint 5 (Planned):** Handoffs that also involve the Academic Assistant Agent (documents), and end-to-end evaluation.
 
 ## 2. Overall Architecture
 
 The system contains the following components:
 
-- **AI Orchestrator (`app/agents/chat_orchestrator.py`):** Analyzes student messages and bounded conversation history, determines required operations (`retrieve_tasks`, `extract_tasks`, or both), invokes the appropriate capabilities, and combines results into a structured `ChatResponse`.
+- **AI Orchestrator (`app/agents/chat_orchestrator.py`, `app/agents/workflow.py`):** Analyzes student messages and bounded conversation history, determines required operations (`retrieve_tasks`, `extract_tasks`, `change_tasks`, `plan_study`), hands a shared workflow state from agent to agent (Task Agent, Planning Agent, Reply Agent), and combines results into a structured `ChatResponse`.
 - **Task Extraction Agent (`app/agents/task_extraction.py`):** Extracts structured academic task proposals (`TaskProposal`) and warnings from natural-language input using local Ollama inference (`qwen2.5:3b`) and backend-supplied timezone/UTC context.
-- **MCP Client Layer (`app/mcp/client.py`):** Connects to the backend's streamable HTTP MCP server (`POST /internal/v1/mcp`) using read-only tools (`list_tasks`, `get_task`) to fetch existing student tasks.
-- **Study Planning Agent (Planned — Sprint 3):** Advises on study prioritization (`POST /internal/v1/plan-advice`) by analyzing existing tasks (`list_tasks`) and student availability (`get_availability`) to return a recommended task order, suggested study minutes, per-task rationales, and an overall summary, while the backend's deterministic scheduler places the sessions and enforces rules.
+- **MCP Client Layer (`app/mcp/client.py`):** Connects to the backend's streamable HTTP MCP server (`POST /internal/v1/mcp`) using read-only tools (`list_tasks`, `get_task`, `get_availability`) to fetch existing student tasks and free times.
+- **Study Planning Agent (Implemented — Sprint 3, `app/agents/plan_advice.py`):** Advises on study prioritization (`POST /internal/v1/plan-advice`) by analyzing existing tasks (`list_tasks`) and student availability (`get_availability`) to return a recommended task order, suggested study minutes, per-task rationales, and an overall summary, while the backend's deterministic scheduler places the sessions and enforces rules.
 - **Academic Assistant Agent & RAG Pipeline (Planned — Sprint 4):** Ingests uploaded academic documents synchronously (`POST /internal/v1/documents`) and answers document-grounded questions (`POST /internal/v1/ask`) with structured citations.
 
-Agents do not communicate directly with one another or access the backend database. All coordination flows through the orchestrator, and all persistence is owned by the backend.
+Agents do not call one another or access the backend database. All coordination flows through the orchestrator, which hands each agent the shared workflow state (section 4.3), and all persistence is owned by the backend.
 
 ## 3. Agent Responsibilities
 
@@ -47,7 +47,7 @@ Agents do not communicate directly with one another or access the backend databa
 - **Allowed categories:** Only `Assignment`, `Exam`, `Project`, `Quiz`, `Presentation`, and `Other` (the backend lower-cases them when it reads the AI service's answer).
 - **Default priority:** Defaults to `medium` unless the student explicitly indicates higher or lower urgency.
 
-### 3.2 Study Planning Agent (Planned — Sprint 3)
+### 3.2 Study Planning Agent (Implemented — Sprint 3)
 
 **Purpose:** Advise on task prioritization, study effort allocation, and workload rationale so the backend can schedule concrete study sessions.
 
@@ -56,9 +56,9 @@ Agents do not communicate directly with one another or access the backend databa
 - Recommend a prioritized task order, suggested study minutes per task, a short rationale for each task, and an overall plan summary via `POST /internal/v1/plan-advice`.
 - Keep all calendar slot placement, overlap checks, and unscheduled-task rules in the backend's deterministic scheduler rather than asking the LLM to compute calendar slots.
 
-**Input:** Planning parameters (`POST /internal/v1/plan-advice`), open tasks (via MCP `list_tasks`), and student availability windows (via MCP `get_availability`).
+**Input:** Planning parameters (`POST /internal/v1/plan-advice`), open tasks (via MCP `list_tasks`), and student availability windows (via MCP `get_availability`). In the chat, the open tasks are the ones the Task Agent handed on (section 4.3).
 
-**Output:** Structured advice (`suggested order`, `minutes`, and `rationale` per task plus a `summary`) returned to the backend's scheduler.
+**Output:** Structured advice (`suggested order`, `minutes`, and `rationale` per task plus a `summary`) returned to the backend's scheduler, or shown in the chat as a suggested order.
 
 **Important rules:**
 - Do not invent task deadlines or availability.
@@ -100,27 +100,34 @@ Bounded conversation history (`app/chat_history.py`, capped at the latest 10 `us
 
 Task lists in earlier assistant turns are rewritten as a short read-only note ("The app showed the student their saved tasks here, read only: …") before they reach the model. qwen2.5:3b otherwise copies the list's template: after "What tasks do I have?", a new task such as "The physics report is due Wednesday" was not extracted, and the generated reply claimed "Your task is updated". As a second safeguard, a generated reply that claims a task was saved, changed, moved or deleted is replaced by a fixed answer that points to suggestions and the Tasks tab (`claims_a_change()` in `app/agents/chat_reply.py`).
 
-### 4.3 Planned Multi-Agent Orchestration (Sprints 3–5)
+### 4.3 Multi-Agent Workflow (Implemented — Sprint 3)
 
-As Study Planning (Sprint 3) and RAG Document Assistance (Sprint 4) are added, the orchestrator will expand from two-way intent routing (`retrieve_tasks` / `extract_tasks`) into a stateful multi-step workflow (using LangGraph or structured Python state orchestration) that coordinates:
+`app/agents/workflow.py` runs every chat message as a stateful multi-step workflow in plain Python (no LangGraph dependency). The orchestrator (`run_chat_workflow`) detects the intents, then hands one `ChatWorkflowState` from agent to agent:
+
+| Agent | Actions | Reads | Writes to the state |
+|---|---|---|---|
+| Task Agent | `list_tasks`, `extract`, `collect_open_tasks` | MCP `list_tasks`, Ollama (extraction) | `retrieved_tasks`, `extraction`, `open_tasks` |
+| Planning Agent | `advise` | MCP `get_availability`, Ollama (plan advice) | `free_times`, `advice` |
+| Reply Agent | `reply` | Ollama (generated answer) | `reply` |
 
 ```python
-state = {
-    "student_id": "",
-    "timezone": "UTC",
-    "current_time_utc": "",
-    "student_message": "",
-    "history": [],
-    "identified_intents": [],
-    "existing_tasks": [],
-    "proposals": [],
-    "retrieved_chunks": [],
-    "study_plan": [],
-    "citations": [],
-    "warnings": [],
-    "content": "",
-}
+@dataclass
+class ChatWorkflowState:
+    request: ChatRequest          # message, history, timezone, current_time_utc
+    student_id: str               # from the authenticated header, never the body
+    intents: ChatIntents          # retrieve_tasks, extract_tasks, change_tasks, plan_study
+    retrieved_tasks: dict         # Task Agent → content
+    extraction: ProposalResponse  # Task Agent → content
+    open_tasks: list[PlanTaskInput] | None  # Task Agent → Planning Agent (handoff)
+    free_times: list[FreeTimeSlotInput]     # Planning Agent
+    advice: PlanAdviceResponse | None       # Planning Agent → content
+    reply: str | None             # Reply Agent → content
+    steps: list[WorkflowStep]     # agent, action, outcome, seconds (logged, no student data)
 ```
+
+**Planning handoff (`plan_study`):** explicit planning requests (*"Help me plan my week"*, *"Make me a study plan"*, *"What should I work on first?"*, *"Organize my revision"*) are detected by `asks_to_plan_study()`. The Task Agent reads the tasks over MCP, keeps the open ones in deadline order (at most 15) and hands them on; the Planning Agent reads the free times over MCP and asks the model for the same advice as `POST /internal/v1/plan-advice`, for the coming 7 days in the student's time zone. The chat shows the suggested order with deadlines, study time and the checked rationales, says that nothing was saved, and points to the app's Plan tab (New plan), where the backend's planner makes and saves the plan. *"I need to plan my presentation"* stays a task, and a planning clause is never extracted as a new task, while another clause of the same message still is (*"Help me plan my week. I have a quiz on Friday"*: the quiz becomes a proposal and is not in the order until it is confirmed).
+
+**Failures and time:** all model calls of one message share `CHAT_TIME_BUDGET_SECONDS`. Without time left, or when Ollama fails during planning, the chat lists the open tasks in deadline order and says plainly that this is no advice. An MCP failure is a `503`, as for the task list. With no open tasks the model is not called.
 
 Examples of multi-agent routing across Sprints 2–5:
 
@@ -129,7 +136,8 @@ Examples of multi-agent routing across Sprints 2–5:
 | "What tasks do I have?" | Orchestrator → MCP `list_tasks` | Sprint 2 |
 | "I have a Database project due December 4." | Orchestrator → Task Extraction Agent (`TaskProposal`) | Sprint 2 |
 | "I have an exam next week. What other tasks do I have?" | Orchestrator → MCP `list_tasks` + Task Extraction Agent | Sprint 2 |
-| "Organize a study plan for my upcoming exams." | Orchestrator → MCP `list_tasks` → Study Planning Agent | Sprint 3 |
+| "Organize a study plan for my upcoming exams." | Orchestrator → Task Agent (MCP `list_tasks`) → handoff → Study Planning Agent (MCP `get_availability`, Ollama) | Sprint 3 |
+| "Help me plan my week. I have a quiz on Friday." | Orchestrator → Task Agent (extraction + open tasks) → handoff → Study Planning Agent | Sprint 3 |
 | "What topics are on my database midterm syllabus?" | Orchestrator → RAG Pipeline → Academic Assistant Agent | Sprint 4 |
 | "I have an assignment due Friday. Explain the topics and plan my week." | Task Extraction + Academic Assistant + Study Planning | Sprint 5 |
 

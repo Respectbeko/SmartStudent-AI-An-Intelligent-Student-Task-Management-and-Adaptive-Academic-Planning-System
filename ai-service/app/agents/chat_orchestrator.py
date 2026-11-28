@@ -16,6 +16,38 @@ class ChatIntents:
     # that (AI permissions, issue #9): the reply says where the student does
     # it in the app, and no new task is proposed from such a message.
     change_tasks: bool = False
+    # Asks which open tasks to work on first ("help me plan my week"): the
+    # Task Agent hands the open tasks to the Planning Agent (workflow.py).
+    plan_study: bool = False
+
+
+# Planning requests. Only explicit ones: "I need to plan my presentation"
+# is still a task to do, not a request for a study plan.
+_PLAN_OBJECT = (
+    r"(?:my|the|this|next|a|out\s+my|out\s+the)\s+"
+    r"(?:week|weekend|days|study|studying|studies|revision|time|schedule|"
+    r"tasks|exams|assignments|work|workload|semester)\b"
+)
+_PLAN_REQUEST = re.compile(
+    r"\bstudy\s+(?:plan|schedule)\b"
+    r"|\bplan\s+" + _PLAN_OBJECT +
+    r"|\b(?:organi[sz]e|prioriti[sz]e|order|schedule)\s+" + _PLAN_OBJECT +
+    r"|\bhelp\s+me\s+(?:plan|prioriti[sz]e|organi[sz]e)\b"
+    r"|\bwhat\s+should\s+i\s+(?:work\s+on|study|do|start\s+with|focus\s+on)"
+    r"\s+(?:first|next|now)\b"
+    r"|\bwhere\s+should\s+i\s+start\b"
+    r"|\bwhich\s+(?:task|one)\s+should\s+i\s+(?:do|start|work\s+on)\b"
+)
+
+
+def asks_to_plan_study(text: str) -> bool:
+    """Whether the text asks for a suggested order of the open tasks.
+
+    "Help me plan my week", "make me a study plan", "what should I work on
+    first?". Not "I need to plan my presentation due Friday" (a task).
+    """
+
+    return _PLAN_REQUEST.search(_normalise(text)) is not None
 
 
 CHANGE_TASKS_REPLY = (
@@ -425,9 +457,14 @@ def detect_chat_intents(message: str, history=None) -> ChatIntents:
         phrase in text for phrase in TASK_QUERY_PHRASES
     )
 
+    plan_study = asks_to_plan_study(text)
+
+    # "Help me plan my study for the exams" asks for advice, not for a new
+    # exam; another clause ("I have a quiz on Friday") still adds one.
     extract_tasks = any(
         _clause_describes_task(clause)
         for clause in _clauses(text)
+        if not asks_to_plan_study(clause)
     )
 
     if not extract_tasks and history:
@@ -451,6 +488,7 @@ def detect_chat_intents(message: str, history=None) -> ChatIntents:
         retrieve_tasks=retrieve_tasks,
         extract_tasks=extract_tasks,
         change_tasks=change_tasks,
+        plan_study=plan_study,
     )
 
 
