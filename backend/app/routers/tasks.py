@@ -5,7 +5,7 @@ proposal is answered exactly like a missing one (`404`).
 """
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response, status
@@ -239,7 +239,7 @@ def extract_tasks(
     except AIServiceError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from None
 
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=settings.PROPOSAL_TTL_HOURS)
+    expires_at = clock() + timedelta(hours=settings.PROPOSAL_TTL_HOURS)
     proposals = []
     for found in extraction.tasks:
         proposal = new_proposal(student.id, found, expires_at)
@@ -278,7 +278,7 @@ def get_extraction(
     "/proposals/confirm", response_model=list[TaskResponse], status_code=status.HTTP_201_CREATED
 )
 def confirm_proposals(
-    payload: ConfirmProposalsRequest, zone: RequestZone, student: CurrentStudent, db: DbSession
+    payload: ConfirmProposalsRequest, zone: RequestZone, student: CurrentStudent, db: DbSession, clock: AppClock
 ) -> list[Task]:
     """Saves the accepted proposals with the student's edits, all or nothing.
 
@@ -294,7 +294,8 @@ def confirm_proposals(
         .with_for_update()
     ).all()
     proposals = {proposal.id: proposal for proposal in rows}
-    now = datetime.now(timezone.utc)
+    # The app's clock, the one the expiry was set with (document extraction jobs too).
+    now = clock()
 
     if len(proposals) != len(ids):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=PROPOSAL_NOT_FOUND)
