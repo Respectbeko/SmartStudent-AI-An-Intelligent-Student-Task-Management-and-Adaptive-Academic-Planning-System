@@ -398,8 +398,8 @@ def extract_task_proposals(
 
                 f"{time_context}\n\n"
 
-                "Return a JSON object with exactly these top-level fields: "
-                "proposals and warnings.\n\n"
+                "Return a JSON object with exactly one top-level field: "
+                "proposals.\n\n"
 
                 "Each proposal must contain the following fields when known:\n"
                 "- title: concise task title (required).\n"
@@ -423,8 +423,7 @@ def extract_task_proposals(
                 "3. Never invent a deadline. No deadline in the message: "
                 "deadline_words and time_words null.\n"
                 "4. Words for one task's deadline must not be used for another "
-                "task unless the message clearly connects them.\n"
-                "5. Do not warn about a missing time or a missing deadline.\n\n"
+                "task unless the message clearly connects them.\n\n"
 
                 "EXAMPLES:\n"
                 "- 'exam tomorrow' -> deadline_words 'tomorrow', time_words null\n"
@@ -445,16 +444,7 @@ def extract_task_proposals(
                 "4. Evaluate each task independently.\n\n"
 
                 "If no identifiable academic tasks are present, return "
-                "an empty proposals list.\n\n"
-
-                "WARNING RULES:\n"
-                "1. Only include warnings when important information is genuinely "
-                "ambiguous or cannot be determined.\n"
-                "2. Do not warn about titles or course names that you reasonably "
-                "derive from the student's message.\n"
-                "3. Do not warn about optional fields being null.\n"
-                "4. Do not explain your extraction decisions in warnings.\n"
-                "5. If there are no genuine problems, return an empty warnings list.\n"
+                "an empty proposals list.\n"
             ),
         }
     ]
@@ -497,8 +487,12 @@ class ModelProposal(BaseModel):
 
 
 class ModelProposalResponse(BaseModel):
+    """The model writes proposals only. Every warning the student sees is
+    made here in code (an unreadable deadline or proposal): the model's own
+    warnings were noise, such as "The other tasks are not specified in the
+    message" next to a correct quiz proposal."""
+
     proposals: list[ModelProposal] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
 
 
 UNREADABLE_RESPONSE_WARNING = (
@@ -751,7 +745,6 @@ def parse_proposal_response(
         return ProposalResponse(warnings=[UNREADABLE_RESPONSE_WARNING])
 
     raw_proposals = raw_data.get("proposals") or []
-    raw_warnings = raw_data.get("warnings") or []
 
     if not isinstance(raw_proposals, list):
         logger.warning("Task proposal response could not be validated.")
@@ -793,12 +786,9 @@ def parse_proposal_response(
                 deadline_warning.format(title=proposal.title)
             )
 
-    warnings = (
-        [w for w in raw_warnings if isinstance(w, str) and w.strip()]
-        if isinstance(raw_warnings, list)
-        else []
-    )
-    warnings.extend(deadline_warnings)
+    # A "warnings" list the model may still write is ignored (see
+    # ModelProposalResponse).
+    warnings = list(deadline_warnings)
 
     if unreadable:
         logger.warning(

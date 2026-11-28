@@ -39,7 +39,7 @@ Agents do not call one another or access the backend database. All coordination 
 
 **Input:** Student message, `timezone`, `current_time_utc`, and bounded conversation `history`.
 
-**Output:** `ProposalResponse` (`proposals: list[TaskProposal]`, `warnings: list[str]`).
+**Output:** `ProposalResponse` (`proposals: list[TaskProposal]`, `warnings: list[str]`). The model writes only the proposals; every warning is made in code (an unreadable deadline or an unreadable proposal), because the model's own warnings were noise (*"The other tasks are not specified in the message"* next to a correct quiz proposal).
 
 **Important rules:**
 - **Proposal-only (no auto-persistence):** Extracted tasks are returned as proposals. A task is saved only after the student explicitly confirms it in the application via the backend's confirmation endpoint.

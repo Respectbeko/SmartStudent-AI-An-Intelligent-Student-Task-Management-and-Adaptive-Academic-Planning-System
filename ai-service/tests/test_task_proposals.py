@@ -222,6 +222,51 @@ def _extract():
     )
 
 
+def test_the_models_own_warnings_are_not_shown(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            pass
+
+        def chat(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "proposals": [
+                                {"title": "Chemistry Quiz", "category": "Quiz"},
+                                {"title": "Lab Report", "due_date": "December 5"},
+                            ],
+                            # Seen live next to a correct quiz proposal.
+                            "warnings": [
+                                "The other tasks are not specified in the "
+                                "message, so their details are not provided."
+                            ],
+                        }
+                    )
+                )
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+    result = _extract()
+
+    assert [p.title for p in result.proposals] == [
+        "Chemistry Quiz",
+        "Lab Report",
+    ]
+    # Only the warning made in code is left.
+    assert result.warnings == [
+        "The deadline of “Lab Report” couldn't be read, "
+        "so it has none. Please add it."
+    ]
+    # The model isn't asked for warnings at all.
+    assert "warnings" not in captured["format"]["properties"]
+    assert "warning" not in captured["messages"][0]["content"].casefold()
+
+
 def test_one_unreadable_proposal_keeps_the_others(monkeypatch):
     _fake_ollama(
         monkeypatch,
