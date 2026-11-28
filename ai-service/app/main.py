@@ -14,10 +14,15 @@ from app.agents.chat_orchestrator import (
 )
 from app import config
 from app.agents.chat_reply import generate_chat_reply
+from app.agents.plan_advice import (
+    resolve_planning_inputs,
+    run_plan_advice_llm,
+)
 from app.agents.task_extraction import extract_task_proposals
 from app.errors import UpstreamServiceError
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.extraction import ExtractTasksRequest, ExtractTasksResponse
+from app.schemas.plan_advice import PlanAdviceRequest, PlanAdviceResponse
 from app.schemas.proposal import ProposalResponse
 from app.security import InternalCaller, require_internal_caller
 
@@ -179,4 +184,35 @@ def extract_tasks_endpoint(
     return ExtractTasksResponse(
         proposals=result.proposals,
         warnings=result.warnings,
+    )
+
+
+@app.post(
+    "/internal/v1/plan-advice",
+    response_model=PlanAdviceResponse,
+)
+async def plan_advice_endpoint(
+    request: PlanAdviceRequest,
+    caller: Annotated[InternalCaller, Depends(require_internal_caller)],
+) -> PlanAdviceResponse:
+    """Advise on the student's open tasks for a study plan (Sprint 3).
+
+    The planning period, the daily limit, the free times and the tasks come
+    from the request; anything missing is read from the backend over MCP
+    with the student's identity from the header. What comes back is only
+    advice: the backend's scheduler places the sessions.
+    """
+
+    caller.verify_student(request.student_id)
+
+    free_times, tasks = await resolve_planning_inputs(
+        request,
+        caller.student_id,
+    )
+
+    return await run_in_threadpool(
+        run_plan_advice_llm,
+        request=request,
+        free_times=free_times,
+        tasks=tasks,
     )

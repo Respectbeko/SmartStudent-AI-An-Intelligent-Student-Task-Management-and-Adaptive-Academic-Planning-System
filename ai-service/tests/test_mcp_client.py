@@ -244,6 +244,138 @@ def test_mcp_error_does_not_leak_tool_message(caplog):
     assert STUDENT_ID not in caplog.text
 
 
+# --- get_availability (Sprint 3) -------------------------------------------
+
+
+def test_availability_is_in_the_allowed_tools():
+    assert "get_availability" in mcp_client.ALLOWED_TOOLS
+
+
+def _availability(**overrides):
+    data = {
+        "slots": [
+            {
+                "day": "monday",
+                "start_time": "09:00",
+                "end_time": "11:00",
+            }
+        ],
+        "uses_default": False,
+        "default_day": {"start_time": "09:00", "end_time": "21:00"},
+    }
+    data.update(overrides)
+    return data
+
+
+def test_successful_availability():
+    payload = _availability()
+
+    FakeSession.result = _result(payload)
+
+    result = asyncio.run(
+        mcp_client.get_student_availability(
+            STUDENT_ID,
+            timezone=TIMEZONE,
+        )
+    )
+
+    assert result == payload
+    assert FakeAsyncClient.last_kwargs["timeout"] == 7.5
+    assert FakeAsyncClient.last_kwargs["headers"] == {
+        "X-Internal-API-Key": "test-key",
+        "X-Student-ID": STUDENT_ID,
+        "X-Timezone": TIMEZONE,
+    }
+
+
+def test_empty_slot_list_with_a_default_day_is_valid():
+    payload = _availability(
+        slots=[],
+        uses_default=True,
+    )
+
+    FakeSession.result = _result(payload)
+
+    result = asyncio.run(
+        mcp_client.get_student_availability(
+            STUDENT_ID,
+            timezone=TIMEZONE,
+        )
+    )
+
+    assert result["uses_default"] is True
+    assert result["slots"] == []
+
+
+def test_availability_tool_error_raises_controlled_error():
+    FakeSession.result = _result(structured_content=None, is_error=True)
+
+    with pytest.raises(MCPUnavailableError):
+        asyncio.run(
+            mcp_client.get_student_availability(
+                STUDENT_ID,
+                timezone=TIMEZONE,
+            )
+        )
+
+
+def test_missing_availability_content_raises_controlled_error():
+    FakeSession.result = _result(structured_content=None)
+
+    with pytest.raises(MCPUnavailableError):
+        asyncio.run(
+            mcp_client.get_student_availability(
+                STUDENT_ID,
+                timezone=TIMEZONE,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        [],
+        "slots",
+        # A slot that is not an object, or is missing a field.
+        {"slots": ["monday"], "uses_default": False,
+         "default_day": {"start_time": "09:00", "end_time": "21:00"}},
+        _availability(slots=[{"day": "monday", "start_time": "09:00"}]),
+        _availability(slots=[{"day": "monday", "start_time": "",
+                              "end_time": "11:00"}]),
+        _availability(slots=[{"day": "monday", "start_time": 900,
+                              "end_time": "11:00"}]),
+        # uses_default is not a boolean.
+        _availability(uses_default="yes"),
+        # The default day is missing or incomplete.
+        _availability(default_day=None),
+        _availability(default_day={"start_time": "09:00"}),
+        _availability(default_day={"start_time": "", "end_time": "21:00"}),
+    ],
+)
+def test_malformed_availability_raises_controlled_error(malformed):
+    FakeSession.result = _result(malformed)
+
+    with pytest.raises(MCPUnavailableError):
+        asyncio.run(
+            mcp_client.get_student_availability(
+                STUDENT_ID,
+                timezone=TIMEZONE,
+            )
+        )
+
+
+def test_availability_connection_failure_raises_controlled_error():
+    FakeAsyncClient.enter_error = httpx2.ConnectError("connection refused")
+
+    with pytest.raises(MCPUnavailableError):
+        asyncio.run(
+            mcp_client.get_student_availability(
+                STUDENT_ID,
+                timezone=TIMEZONE,
+            )
+        )
+
+
 # --- httpx2 is the client the MCP SDK needs --------------------------------
 #
 # `httpx2` is not a typo for `httpx`: the mcp SDK (2.3.0) is built on httpx2
