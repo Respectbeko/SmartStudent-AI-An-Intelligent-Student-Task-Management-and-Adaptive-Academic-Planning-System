@@ -266,8 +266,53 @@ def deadline_text(task: PlanTask, zone: ZoneInfo) -> str:
     return f"Due {day}, {local:%H:%M}."
 
 
+def _free_gaps(stretches: Sequence[_Stretch], placed: Sequence[tuple[PlanTask, datetime, datetime]]) -> list[_Stretch]:
+    """The free time no session (or the break after it) took."""
+    busy = sorted((start, end + timedelta(minutes=BREAK_MINUTES)) for _, start, end in placed)
+    gaps = []
+    for stretch in stretches:
+        cursor = stretch.start
+        for start, end in busy:
+            if end <= cursor or start >= stretch.end:
+                continue
+            if start > cursor:
+                gaps.append(_Stretch(stretch.day, cursor, start))
+            cursor = max(cursor, end)
+        if cursor < stretch.end:
+            gaps.append(_Stretch(stretch.day, cursor, stretch.end))
+    return gaps
+
+
+def _nothing_planned_text(
+    task: PlanTask, need: int, gaps: Sequence[_Stretch], daily_limit: int | None, where: str
+) -> str:
+    """Why none of the task's time was planned. Free time may be left that is too
+    short for a session: 45 minutes can't be split into pieces of at least
+    SESSION_MIN_MINUTES, so 30-minute free times can't take them."""
+    any_left = False
+    for gap in gaps:
+        end = gap.end if task.due_at is None else min(gap.end, task.due_at)
+        minutes = _minutes_between(gap.start, end)
+        if minutes <= 0:
+            continue
+        any_left = True
+        # Long enough for a session, yet unused: only the daily limit stops that.
+        if daily_limit is not None and _session_length(need, minutes) > 0:
+            return f"Needs about {format_minutes(need)}, but the daily study limit left no room for it {where}."
+    if any_left:
+        return f"Needs about {format_minutes(need)}, but the free time left {where} was too short for it."
+    return f"Needs about {format_minutes(need)}, but no free time was left {where}."
+
+
 def _reason(
-    task: PlanTask, need: int, left: int, period_start: datetime, period_end: datetime, now: datetime
+    task: PlanTask,
+    need: int,
+    left: int,
+    period_start: datetime,
+    period_end: datetime,
+    now: datetime,
+    gaps: Sequence[_Stretch],
+    daily_limit: int | None,
 ) -> str:
     if task.due_at is not None and task.due_at <= now:
         return "The deadline has already passed."
@@ -276,7 +321,7 @@ def _reason(
     where = "before the deadline" if task.due_at is not None and task.due_at < period_end else "in this period"
     planned = need - left
     if planned <= 0:
-        return f"Needs about {format_minutes(need)}, but no free time was left {where}."
+        return _nothing_planned_text(task, need, gaps, daily_limit, where)
     return f"Needs about {format_minutes(need)}, but only {format_minutes(planned)} fit {where}."
 
 
@@ -320,8 +365,11 @@ def schedule(
     latest = datetime.max.replace(tzinfo=timezone.utc)
     period_start = _local_midnight(start_date, zone, default=latest)
     period_end = latest if end_date == date.max else _local_midnight(end_date + timedelta(days=1), zone, default=latest)
+    gaps = _free_gaps(stretches, placed)
     for task in by_default:
         if remaining[task.id] > 0:
-            reason = _reason(task, needs[task.id], remaining[task.id], period_start, period_end, now)
+            reason = _reason(
+                task, needs[task.id], remaining[task.id], period_start, period_end, now, gaps, daily_limit
+            )
             result.unscheduled.append(Unplanned(task.id, task.title, reason))
     return result

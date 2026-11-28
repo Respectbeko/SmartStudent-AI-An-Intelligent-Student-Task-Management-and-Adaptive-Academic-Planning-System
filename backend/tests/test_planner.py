@@ -156,6 +156,50 @@ def test_a_passed_deadline_or_one_before_any_free_time_is_unscheduled() -> None:
     }
 
 
+def test_free_time_too_short_for_a_session_is_named_as_such() -> None:
+    # 45 minutes can't be split into pieces of at least 30, so 30-minute free
+    # times can't take them: free time is there, it's just too short.
+    quiz = task("Quiz", minutes=45)
+    slots = [FreeSlot(day, time(18), time(18, 30)) for day in range(7)]
+    result = plan([quiz], free_slots=slots)
+
+    assert result.sessions == []
+    assert result.unscheduled[0].reason == (
+        "Needs about 45 min, but the free time left in this period was too short for it."
+    )
+
+
+def test_free_time_after_the_deadline_doesnt_count() -> None:
+    # 15 minutes before the deadline (too short), long free time only after it.
+    report = task("Report", due=local(MONDAY, 12), minutes=60)
+    slots = [FreeSlot(0, time(11, 45), time(12)), FreeSlot(0, time(14), time(18))]
+    result = plan([report], free_slots=slots)
+
+    assert result.sessions == []
+    assert result.unscheduled[0].reason == (
+        "Needs about 1 h, but the free time left before the deadline was too short for it."
+    )
+
+
+def test_a_daily_limit_that_leaves_no_room_is_named_as_such() -> None:
+    quiz = task("Quiz", minutes=45)
+    result = plan([quiz], daily_limit=30)
+
+    assert result.sessions == []
+    assert result.unscheduled[0].reason == (
+        "Needs about 45 min, but the daily study limit left no room for it in this period."
+    )
+
+
+def test_free_time_used_up_by_other_tasks_is_no_free_time_left() -> None:
+    first = task("First", due=local(MONDAY, 12), priority=TaskPriority.HIGH, minutes=90)
+    second = task("Second", due=local(MONDAY, 12), minutes=60)
+    result = plan([first, second], free_slots=[FreeSlot(0, time(10), time(11, 30))])
+
+    reasons = {u.title: u.reason for u in result.unscheduled}
+    assert reasons == {"Second": "Needs about 1 h, but no free time was left before the deadline."}
+
+
 def test_nothing_is_planned_in_the_past_and_starts_are_rounded_up() -> None:
     now = local(MONDAY, 14, 7)
     essay = task(minutes=60)
