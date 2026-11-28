@@ -9,7 +9,12 @@ from fastapi.testclient import TestClient
 
 from app import config, main
 from app.agents import plan_advice, task_extraction
-from app.errors import AI_UNAVAILABLE, MCP_UNAVAILABLE, MCPUnavailableError
+from app.errors import (
+    AI_UNAVAILABLE,
+    MCP_UNAVAILABLE,
+    MCPUnavailableError,
+    OllamaUnavailableError,
+)
 from app.schemas.plan_advice import (
     FreeTimeSlotInput,
     PlanAdviceRequest,
@@ -291,7 +296,8 @@ def test_only_done_tasks_are_not_planned():
     )
 
     assert tasks == []
-    assert free_times == []
+    # No free times given: the backend's default day.
+    assert len(free_times) == len(plan_advice.WEEKDAYS)
 
 
 # --- what the answer becomes ------------------------------------------------
@@ -361,10 +367,10 @@ def test_missing_tasks_are_appended_in_order(monkeypatch):
         QUIZ_ID,
         ASSIGNMENT_ID,
     ]
-    # The exam is the only advised task; the rest carry the fallback.
+    # The exam is the only advised task; the rest have no rationale, so the
+    # backend shows its own deadline text in the student's time zone.
     assert response.tasks[0].rationale == "Due this Friday."
-    for item in response.tasks[1:]:
-        assert "deadline and priority" in item.rationale
+    assert [item.rationale for item in response.tasks[1:]] == [None] * 3
     # Category defaults when neither the task nor the model gives minutes.
     assert [item.minutes for item in response.tasks] == [
         60,   # the model's answer
@@ -404,6 +410,8 @@ def test_the_students_own_estimate_wins(monkeypatch):
         (None, 120),
         (True, 120),
         (float("nan"), 120),
+        (float("inf"), 120),
+        (float("-inf"), 120),
     ],
 )
 def test_minutes_are_clamped_or_fall_back(monkeypatch, advised, expected):
@@ -462,31 +470,84 @@ def test_a_long_summary_is_cut(monkeypatch):
     assert len(response.summary) == 1000
 
 
-def test_an_unreadable_answer_plans_by_deadline(monkeypatch):
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Sorry, I cannot do that.",
+        json.dumps({"summary": "Start early.", "tasks": []}),
+        json.dumps({"summary": "Start early."}),
+        json.dumps(
+            {"tasks": [{"task_id": OTHER_STUDENT_ID, "minutes": 60}]}
+        ),
+        json.dumps(["not", "an", "object"]),
+    ],
+)
+def test_an_answer_without_usable_advice_is_no_advice(monkeypatch, content):
+    # The backend then plans by itself and tells the student the AI
+    # wasn't used, instead of showing our own order as the AI's.
+    _fake_ollama(monkeypatch, content)
+
+    with pytest.raises(OllamaUnavailableError):
+        plan_advice.run_plan_advice_llm(
+            _request(),
+            free_times=[],
+            tasks=[_task(priority="high"), _task(id=PROJECT_ID)],
+        )
+
+
+def test_an_unusable_answer_becomes_a_503(monkeypatch):
+    monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
     _fake_ollama(monkeypatch, "Sorry, I cannot do that.")
 
-    response = plan_advice.run_plan_advice_llm(
-        _request(),
-        free_times=[],
-        tasks=[_task(priority="high"), _task(id=PROJECT_ID)],
+    response = TestClient(main.app).post(
+        "/internal/v1/plan-advice", json=BODY, headers=HEADERS
     )
 
-    assert response.summary is None
-    assert [item.task_id for item in response.tasks] == [EXAM_ID, PROJECT_ID]
-    assert all(
-        "deadline and priority" in item.rationale for item in response.tasks
+    assert response.status_code == 503
+    assert response.json() == {"detail": AI_UNAVAILABLE}
+
+
+def test_no_daily_limit_is_accepted(monkeypatch):
+    # The backend sends null when the student set no daily limit.
+    monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
+    captured = _fake_ollama(monkeypatch, _answer())
+
+    response = TestClient(main.app).post(
+        "/internal/v1/plan-advice",
+        json={**BODY, "daily_study_minutes": None},
+        headers=HEADERS,
     )
+
+    assert response.status_code == 200
+    assert response.json()["tasks"][0]["task_id"] == EXAM_ID
+    user = captured["messages"][1]["content"]
+    assert "daily_study_minutes: no limit" in user
+
+
+def test_a_missing_daily_limit_is_accepted():
+    body = {
+        key: value
+        for key, value in BODY.items()
+        if key != "daily_study_minutes"
+    }
+
+    assert PlanAdviceRequest.model_validate(body).daily_study_minutes is None
 
 
 def test_a_timed_deadline_sorts_before_a_date_only_one_on_the_same_day(
     monkeypatch,
 ):
-    _fake_ollama(monkeypatch, "not json")
+    # The model advises only on the quiz; the other two are appended.
+    _fake_ollama(
+        monkeypatch,
+        _answer(tasks=[{"task_id": QUIZ_ID, "minutes": 30}]),
+    )
 
     response = plan_advice.run_plan_advice_llm(
         _request(),
         free_times=[],
         tasks=[
+            _task(id=QUIZ_ID, title="Algorithms Quiz", category="quiz"),
             _task(id=EXAM_ID, due_date_only=True, due_date="2026-12-04"),
             _task(
                 id=PROJECT_ID,
@@ -498,6 +559,7 @@ def test_a_timed_deadline_sorts_before_a_date_only_one_on_the_same_day(
     )
 
     assert [item.task_id for item in response.tasks] == [
+        QUIZ_ID,
         PROJECT_ID,
         EXAM_ID,
     ]
@@ -622,6 +684,33 @@ def test_the_requests_own_lists_win(monkeypatch):
 
     assert [slot.day for slot in free_times] == ["friday"]
     assert [task.id for task in tasks] == [EXAM_ID]
+
+
+def test_empty_free_times_mean_the_default_day(monkeypatch):
+    # The backend sends [] when the student set none; its planner then uses
+    # 09:00-21:00 every day, so the model is told the same.
+    async def unexpected_call(**kwargs):
+        raise AssertionError("MCP must not be called for a full request")
+
+    monkeypatch.setattr(
+        plan_advice, "list_student_tasks", unexpected_call
+    )
+    monkeypatch.setattr(
+        plan_advice, "get_student_availability", unexpected_call
+    )
+
+    free_times, _ = asyncio.run(
+        plan_advice.resolve_planning_inputs(
+            _request(tasks=[_task()], free_times=[]),
+            STUDENT_ID,
+        )
+    )
+
+    assert [slot.day for slot in free_times] == list(plan_advice.WEEKDAYS)
+    assert all(
+        (slot.start_time, slot.end_time) == ("09:00", "21:00")
+        for slot in free_times
+    )
 
 
 # --- upstream failures ------------------------------------------------------

@@ -7,17 +7,21 @@ answer into the contract's shape.
 
 The model's answer is untrusted input: unknown or repeated task ids are
 dropped, minutes are clamped, texts are de-marked-down and cut, and any task
-the model forgot is appended in a deterministic order with a deterministic
-rationale. So a weak answer still produces a usable, predictable plan.
+the model forgot is appended in a deterministic order without a rationale
+(the backend then shows its own deadline text). An answer with no usable
+task at all is no advice: a 503, so the backend plans by itself and tells
+the student so.
 """
 
 import json
 import logging
+import math
 from datetime import date, datetime, time, timezone
 
 from app.agents.chat_reply import to_plain_text
 from app.agents.task_extraction import _build_time_context, _ollama_chat
 from app.config import PLAN_ADVICE_TIMEOUT_SECONDS
+from app.errors import OllamaUnavailableError
 from app.mcp.client import (
     get_student_availability,
     list_student_tasks,
@@ -69,6 +73,10 @@ _PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 
 DONE_STATUSES = frozenset({"done"})
 
+# The backend's planner uses this day when the student has set no free times
+# (MCP get_availability "default_day"); the backend then sends free_times [].
+DEFAULT_DAY = ("09:00", "21:00")
+
 NO_OPEN_TASKS_SUMMARY = "No open tasks need scheduling in this period."
 
 # Long enough for a few short rationales, and keeps qwen2.5:3b fast.
@@ -82,8 +90,8 @@ SYSTEM_PROMPT = (
 
     "WHAT YOU RECEIVE:\n"
     "- a planning period (start and end date), a daily study limit in "
-    "minutes, the student's free times in the week, and the open tasks "
-    "(id, title, course, category, priority, deadline, estimate).\n\n"
+    "minutes (or 'no limit'), the student's free times in the week, and "
+    "the open tasks (id, title, course, category, priority, deadline, estimate).\n\n"
 
     "HOW TO ADVISE:\n"
     "1. Only advise on the tasks you are given. Never add a task that is "
@@ -214,8 +222,18 @@ async def resolve_planning_inputs(
             timezone=request.timezone,
         )
         free_times = _expand_availability(availability)
-    else:
+    elif request.free_times:
         free_times = list(request.free_times)
+    else:
+        # No free times set: the backend plans in its default day.
+        free_times = [
+            FreeTimeSlotInput(
+                day=day,
+                start_time=DEFAULT_DAY[0],
+                end_time=DEFAULT_DAY[1],
+            )
+            for day in WEEKDAYS
+        ]
 
     return free_times, tasks
 
@@ -251,7 +269,8 @@ def _minutes(value: object) -> int | None:
     if isinstance(value, int):
         return max(MINUTES_MIN, min(MINUTES_MAX, value))
 
-    if isinstance(value, float) and value == value:
+    # NaN and Infinity (which json.loads accepts) are no answer.
+    if isinstance(value, float) and math.isfinite(value):
         return max(MINUTES_MIN, min(MINUTES_MAX, int(round(value))))
 
     if isinstance(value, str):
@@ -329,23 +348,16 @@ def _deterministic_order(tasks: list[PlanTaskInput]) -> list[PlanTaskInput]:
     )
 
 
-def _fallback_rationale(task: PlanTaskInput, minutes: int) -> str:
-    deadline = (task.due_at or task.due_date or "").strip()
-
-    when = f"due {deadline}" if deadline else "no deadline set"
-
-    return (
-        f"Planned by deadline and priority: {minutes} minutes, {when}."
-    )
-
-
 def _parse_advice(raw: str, tasks: list[PlanTaskInput]) -> tuple[
     list[TaskAdviceItem], str | None
 ]:
     """Turn the model's answer into advice for the tasks it covered.
 
-    Unreadable JSON is not an error: the model simply has no usable advice,
-    so every task is appended in the deterministic order below.
+    Tasks the model left out are appended in the deterministic order below,
+    without a rationale. Unreadable JSON, or an answer that covers none of
+    the tasks, is no advice: OllamaUnavailableError (a 503), so the backend
+    plans without the AI and says so instead of passing off its own order
+    as the AI's.
     """
 
     by_id = {task.id: task for task in tasks}
@@ -388,16 +400,19 @@ def _parse_advice(raw: str, tasks: list[PlanTaskInput]) -> tuple[
     else:
         summary = None
 
+    if not items:
+        logger.warning("Planning advice covered none of the tasks.")
+        raise OllamaUnavailableError()
+
     for task in _deterministic_order(tasks):
         if task.id in seen:
             continue
 
-        minutes = _advice_minutes(task, None)
         items.append(
             TaskAdviceItem(
                 task_id=task.id,
-                minutes=minutes,
-                rationale=_fallback_rationale(task, minutes),
+                minutes=_advice_minutes(task, None),
+                rationale=None,
             )
         )
 
@@ -433,8 +448,9 @@ def run_plan_advice_llm(
     """The planner's advice on the open tasks.
 
     With nothing to plan the model is not called at all. Raises
-    OllamaUnavailableError when the model can't be used, which the endpoint
-    turns into a 503; the backend then plans without the AI.
+    OllamaUnavailableError when the model can't be used or its answer
+    covers none of the tasks, which the endpoint turns into a 503; the
+    backend then plans without the AI.
     """
 
     if not tasks:
@@ -449,7 +465,11 @@ def run_plan_advice_llm(
     user = _USER_TEMPLATE.format(
         start_date=request.start_date.isoformat(),
         end_date=request.end_date.isoformat(),
-        daily_study_minutes=request.daily_study_minutes,
+        daily_study_minutes=(
+            request.daily_study_minutes
+            if request.daily_study_minutes is not None
+            else "no limit"
+        ),
         free_times=_format_free_times(free_times),
         tasks=_format_tasks(tasks),
     )
