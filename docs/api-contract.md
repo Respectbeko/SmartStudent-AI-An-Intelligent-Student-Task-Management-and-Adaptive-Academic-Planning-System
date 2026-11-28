@@ -16,8 +16,8 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 - The app only talks to the backend, through the endpoints in this document. It never connects to Ollama, the AI service, MCP servers or the database directly, and it holds no AI keys or service URLs.
 - The backend owns authentication, persistence and every call to the AI service. The internal backend ⇄ AI interface is up to Person J and Person Z and lives outside this document; the app doesn't depend on it.
   - Since v0.3.1: the backend (Python, FastAPI + Pydantic) also runs an MCP server built with the MCP Python SDK. The AI service's MCP client uses it to call backend tools, so the AI agents never touch the database directly. This is server-side only; the app still never connects to MCP.
-  - **AI permissions (agreed 2026-11-25, issue #9):** for the MVP the AI's MCP tools are `list_tasks` and `get_task`, both read only. There are no MCP tools that create, update or delete anything. New tasks come back as proposals in the AI service's answer to the backend (`/internal/v1/extract-tasks`, and `/internal/v1/chat` for chat), which the backend checks, stores for 24 h and returns as `proposed_tasks`; they become tasks only through the confirm endpoint. The student's identity reaches the MCP tools only through headers set by the AI service's code (`X-Student-ID`), never through tool arguments the model fills in. When a student asks the AI to change or delete a task, the AI suggests it in its text reply and the student does it in the app. Proposed changes (`proposed_changes`, with an `updated_at` check against overwriting newer edits) may come after the MVP, in their own list and confirm endpoint, never inside `proposed_tasks`.
-  - The interface is agreed (see [Backend decisions](#backend-decisions-v04-2026-11-25), row 9): `POST /internal/v1/extract-tasks` and `POST /internal/v1/chat` from the backend to the AI service, and read-only MCP tools the other way. It carries what this contract exposes: the student's id and time zone (`X-Timezone`), task and document context, `document_ids` restrictions, proposed tasks (with `due_at: null` when there is no deadline), citations (`page`/`location`/`excerpt`) and student-readable errors.
+  - **AI permissions (agreed 2026-11-25, issue #9):** for the MVP the AI's MCP tools are `list_tasks` and `get_task`, joined by `get_availability` in Sprint 3 and `list_documents` in Sprint 4, all read only. There are no MCP tools that create, update or delete anything. New tasks come back as proposals in the AI service's answer to the backend (`/internal/v1/extract-tasks`, and `/internal/v1/chat` for chat), which the backend checks, stores for 24 h and returns as `proposed_tasks`; they become tasks only through the confirm endpoint. The student's identity reaches the MCP tools only through headers set by the AI service's code (`X-Student-ID`), never through tool arguments the model fills in. When a student asks the AI to change or delete a task, the AI suggests it in its text reply and the student does it in the app. Proposed changes (`proposed_changes`, with an `updated_at` check against overwriting newer edits) may come after the MVP, in their own list and confirm endpoint, never inside `proposed_tasks`.
+  - The interface is agreed (see [Backend decisions](#backend-decisions-v04-2026-11-25), row 9): `POST /internal/v1/extract-tasks` and `POST /internal/v1/chat` from the backend to the AI service, `POST /internal/v1/plan-advice` since Sprint 3 (see [Backend decisions (v0.5)](#backend-decisions-v05-2026-11-25), decision 7), `POST`/`DELETE /internal/v1/documents` and `POST /internal/v1/ask` since Sprint 4 (see [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26)), and read-only MCP tools the other way. It carries what this contract exposes: the student's id and time zone (`X-Timezone`), task and document context, `document_ids` restrictions, proposed tasks (with `due_at: null` when there is no deadline), citations (`page`/`location`/`excerpt`) and student-readable errors.
 - **The AI proposes, the student decides.** Anything the AI generates that changes the student's data (tasks, study plans) comes back as a *proposal*. Nothing is saved until the student confirms it through an explicit endpoint.
 
 ## Conventions
@@ -37,7 +37,7 @@ Android app ──REST/JSON──▶ Backend (FastAPI, Person J) ──▶ AI se
 | Errors | Confirmed by Person J (v0.3.1). FastAPI defaults: `{"detail": "Human readable message"}` for `HTTPException`, and the standard `422` list `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` for validation. The app shows `detail` (or the joined `msg` values) to the user, so please write them for students, not developers. |
 | Status codes | `200` OK, `201` created, `202` accepted (async processing), `204` no content, `400/422` invalid input, `401` unauthenticated, `404` not found or not owned by the caller, `409` conflict, `413/415` bad upload, `5xx` server error. If the AI service is down or times out, please return `503` with a student-readable `detail`. |
 | Secrets | The app holds no API keys. All LLM, agent, RAG and MCP access happens server-side. |
-| Timeouts | The app waits up to 90 s for a response. Chat replies and `tasks/extract` for text stay synchronous: chat takes about 5–15 s, and 15–45 s when it searches several documents (Person J, v0.4, on Ollama with Qwen 2.5 3B). Study-plan generation, document processing and `tasks/extract` for a large document are asynchronous (`202`, see [Jobs](#jobs-agreed-in-v04)). Any other operation that can exceed 90 s should become a job too. |
+| Timeouts | The app waits up to 90 s for a response. Chat replies and `tasks/extract` for text stay synchronous: chat takes about 5–15 s, and 15–45 s when it searches several documents (Person J, v0.4, on Ollama with Qwen 2.5 3B). Study-plan generation, document processing and `tasks/extract` for a document are asynchronous (`202`, see [Jobs](#jobs-agreed-in-v04)). Any other operation that can exceed 90 s should become a job too. |
 
 ## Health and auth
 
@@ -158,7 +158,7 @@ Proposals reach the app in two ways:
 }
 ```
 
-What the AI fills in for the MVP (Person Z, v0.4): `title`, the deadline as a date only (`due_date_only: true` with `due_date`, or no deadline), `priority` and `category`. `description`, `course`, `evidence` and `source_document_id` are `null` until document processing arrives in Sprint 4. Times of day may come later.
+What the AI fills in for the MVP (Person Z, v0.4): `title`, the deadline as a date only (`due_date_only: true` with `due_date`, or no deadline), `priority` and `category`. `description`, `course` and `evidence` may be `null`. `source_document_id` is `null` for proposals from text or chat, and the requested document for proposals from a document (Sprint 4, see [Backend decisions (Sprint 4)](#backend-decisions-sprint-4-2026-11-26), decision 9). Times of day may come later.
 
 The confirm body carries the student's edits on purpose: the student may change the title, course, deadline or priority before saving, and the saved task must have those values, not the AI's originals ("the student decides"). **(v0.4, issue #3)** The backend's first version takes only `{"proposal_ids": [...]}`; please accept the body above instead.
 
@@ -201,11 +201,11 @@ Agreed in v0.4:
 |---|---|---|---|
 | POST | `study-plans/generate` | `{"start_date": "2026-11-30", "end_date": "2026-12-06", "daily_study_minutes": 120, "task_ids": null}` | `202 Job` of type `study_plan_generation` · `422` for a request outside the limits below, or when there's nothing to plan. If the AI service is unavailable, the backend still makes the plan with its own rules (v0.5, see [Backend decisions](#backend-decisions-v05-2026-11-25)). On success the job's `result_id` is the new plan's id, with `status: "proposed"`. If the planner fails, the job is `failed` with a student-readable `error_message`. |
 | GET | `study-plans/{id}` | | `200 StudyPlan` · `404` unknown or another student's · `410` a proposed plan older than 24 h (v0.5) |
-| GET | `study-plans/current` | | `200 StudyPlan`, the **confirmed** plan in effect · `404` if the student has none (v0.5 proposal: never a proposed plan) |
+| GET | `study-plans/current` | | `200 StudyPlan`, the **confirmed** plan in effect · `404` if the student has none (v0.5: never a proposed plan) |
 | POST | `study-plans/{id}/confirm` | | `200 StudyPlan` with `status: "confirmed"`; it replaces the previous confirmed plan · `404` · `409` if it's already confirmed · `410` expired |
 | DELETE | `study-plans/{id}` | | `204`: discards a **proposed** plan (v0.5) · `404` · `409` if it's confirmed. The app treats `404` as done. |
 
-Request rules (v0.5 proposal; the app checks them before sending, the backend answers `422` with a student-readable `detail`):
+Request rules (v0.5; the app checks them before sending, the backend answers `422` with a student-readable `detail`):
 - `start_date` is today or later, in the request's `X-Timezone`. `end_date` is on or after `start_date`, and the period covers at most **14 days** (both ends included).
 - `daily_study_minutes` is optional: `null` or left out means no daily limit beyond the free times, otherwise 30–720.
 - `task_ids` is optional: `null` or left out means all of the student's open tasks; otherwise 1–100 ids of the student's own open tasks. Unknown ids are `422`.
@@ -224,7 +224,7 @@ Plan rules (v0.5):
   "id": "p1",
   "status": "proposed | confirmed",
   "created_at": "…",
-  "start_date": "2026-11-30",                       // v0.5 proposal: the period asked for
+  "start_date": "2026-11-30",                       // v0.5: the period asked for
   "end_date": "2026-12-06",
   "summary": "Front-loads the Linear Algebra set because it is due first.",  // nullable
   "sessions": [
@@ -259,7 +259,7 @@ The student's weekly free times, which the planner fills with study sessions. Th
 - `start_time`/`end_time`: `"HH:MM"`, 24-hour clock. The end is after the start on the same day (a slot can't cross midnight), and a slot lasts at least 15 minutes.
 - At most 6 slots per day. Slots on the same day may touch (`09:00–12:00` and `12:00–13:00`) but not overlap.
 - The backend sorts them by day (Monday first), then start time.
-- The `availabilities` table on `main` stores `day_of_week` 0–6 and times in UTC; with this proposal it would store the local times as sent, and the planner converts them with the student's time zone for each date.
+- The backend stores the local times as sent (the `availabilities` table moved from `day_of_week` 0–6 and UTC times in Sprint 3), and the planner converts them with the student's time zone for each date.
 
 ## Jobs (agreed in v0.4)
 
@@ -437,7 +437,7 @@ Person S decided the backend's v0.5 questions, because Person J is busy (he keep
 
 How a plan is made (decision 7):
 1. `study-plans/generate` checks the request, creates the job and answers `202`. The job loads the open tasks, the free times and the period.
-2. It asks the AI service for advice: an internal call (`POST /internal/v1/plan-advice`, agreed with Person Z on issue #9, see open question 5) with the tasks (id, title, course, category, priority, deadline, `estimated_minutes`), the period, the daily limit and the time zone. The AI may answer, per task, an order, the minutes it needs and a short rationale, plus a plan `summary`. Person Z's planning agents may read more through the read-only MCP tools (`list_tasks`, `get_task`, and a new read-only `get_availability` in local time).
+2. It asks the AI service for advice: an internal call (`POST /internal/v1/plan-advice`, agreed with Person Z on issue #9, see open question 5) with the tasks (id, title, course, category, priority, status, deadline, `estimated_minutes`), the period, the daily limit, the free times and the time zone. The AI may answer, per task, an order, the minutes it needs and a short rationale, plus a plan `summary`. Person Z's planning agents may read more through the read-only MCP tools (`list_tasks`, `get_task`, and a new read-only `get_availability` in local time).
 3. The backend's own scheduler places the sessions. It alone enforces the rules: sessions of 30 to 90 minutes with a 15-minute break after each (shorter only for a task that needs less in all, and no leftover piece under 30 minutes), no overlaps, only inside the free times (or 09:00–21:00), within the daily limit, ending before the deadline. It writes the `unscheduled` reasons. AI answers are untrusted: unknown task ids are dropped, minutes are clamped to 15–1440.
 4. If the AI is unavailable, slow or answers something unusable, the backend schedules with its own order (earliest deadline first, then priority) and estimates, and the `summary` says the plan was made without the AI. The job still succeeds.
 5. The plan is saved as `proposed`. Nothing changes until the student confirms it.
@@ -489,6 +489,7 @@ Internal calls (agreed with Person Z on issue #9, comment 7225746100; all with `
 - 2026-11-27: v0.5 agreed for Sprints 3 and 4. The status line and the Sprint 3 and 4 section titles no longer say "proposal"; what is still open stays in [Open questions](#open-questions-v05). No change to the wire format.
 - 2026-11-27: Person Z's answers on issue #9 (comment 7225746100) recorded. Open question 6 settled: his side of the document calls as built, OCR only for images in Sprint 4 (a vision model may follow in Sprint 5), `nomic-embed-text` embeddings, `ask`/`chat` within 75 s, and his dates and demo needs. Web citations (open question 1) are left out of Sprint 4. Open question 5: his PR is planned by 2026-11-30. No change to the wire format.
 - 2026-11-27: Person Z's full reply on issue #9 (comment 7226830923) recorded. Open question 5 settled: plan-advice as the backend calls it, `tasks: []` or `503` for no advice, his 50 s limit, plain-text `summary` and `rationale`. Open question 6 gains his test PDF and `422` messages. No change to the wire format.
+- 2026-11-28: wording brought in line with what is built: the MCP tools and internal calls added in Sprints 3 and 4 are listed under Architecture, every document extraction is called asynchronous under Conventions, `source_document_id` as set since Sprint 4, the last "v0.5 proposal" labels removed, the free-times storage note updated, and the plan-advice request lists task status and free times. No change to the wire format.
 
 **v0.4 (2026-11-24)**, after Person J's answers in issue #3 and Person Z's in issue #9:
 - Deadlines: new `due_date` (`"YYYY-MM-DD"`) for date-only deadlines on Task, TaskCreate, TaskUpdate, ProposedTask and the confirm body. The backend computes `due_at` from it. `null` clears it on PATCH.
