@@ -8,7 +8,10 @@ answer into the contract's shape.
 The model's answer is untrusted input: unknown or repeated task ids are
 dropped, minutes are clamped, texts are de-marked-down and cut, and any task
 the model forgot is appended in a deterministic order without a rationale
-(the backend then shows its own deadline text). An answer with no usable
+or minutes (the backend then shows its own deadline text and uses its own
+estimate). Rationales and summaries that name a date, a weekday, a time, a number
+or a wrong priority are dropped, because the small model often gets them
+wrong. An answer with no usable
 task at all is no advice: a 503, so the backend plans by itself and tells
 the student so.
 """
@@ -16,7 +19,9 @@ the student so.
 import json
 import logging
 import math
+import re
 from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo
 
 from app.agents.chat_reply import to_plain_text
 from app.agents.task_extraction import _build_time_context, _ollama_chat
@@ -38,17 +43,6 @@ from pydantic import ValidationError
 
 
 logger = logging.getLogger(__name__)
-
-# Minutes planned for one session when neither the student's own estimate nor
-# the model's answer gives a number.
-CATEGORY_MINUTES = {
-    "exam": 120,
-    "project": 120,
-    "assignment": 90,
-    "presentation": 90,
-    "quiz": 60,
-    "other": 60,
-}
 
 MINUTES_MIN = 15
 MINUTES_MAX = 1440
@@ -79,8 +73,60 @@ DEFAULT_DAY = ("09:00", "21:00")
 
 NO_OPEN_TASKS_SUMMARY = "No open tasks need scheduling in this period."
 
-# Long enough for a few short rationales, and keeps qwen2.5:3b fast.
-ADVICE_MAX_TOKENS = 600
+# A text from the model that names a date, a weekday, a time or any number
+# is dropped: on qwen2.5:3b these were often wrong (a Thursday deadline
+# became "due this Friday"). The backend then shows its own deadline text,
+# and the summary falls back to the suggested order.
+_DATE_WORDS = re.compile(
+    r"\d"
+    r"|\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day)?\b"
+    r"|\b(?:wednesday|saturday)\b"
+    r"|\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b"
+    r"|\b(?:january|february|march|april|june|july|august|september"
+    r"|october|november|december)\b"
+    r"|\b(?:today|tonight|tomorrow|yesterday|weekend|midnight|noon)\b"
+    r"|\b(?:this|next|last|coming)\s+(?:week|month)\b",
+    re.IGNORECASE,
+)
+
+# The model also misstates priorities ("highest priority" for a low one).
+# A rationale may name only its own task's priority; a summary, which can't
+# be matched to one task, may name none.
+_PRIORITY_WORDS = re.compile(
+    r"\b(high|higher|highest|medium|low|lower|lowest|top|urgent)\b"
+    r"(?:\s+|-)priority\b|\bpriority\s+(high|medium|low)\b",
+    re.IGNORECASE,
+)
+_PRIORITY_OF_WORD = {
+    "high": "high", "higher": "high", "highest": "high", "top": "high",
+    "urgent": "high", "medium": "medium", "low": "low", "lower": "low",
+    "lowest": "low",
+}
+
+# Deadline comparisons the model got wrong ("no deadline" for a task that
+# has one, "earliest deadline" for a later one). A rationale keeps one only
+# if it holds among the tasks being planned.
+_FIRST_DEADLINE = re.compile(
+    r"\b(?:earliest|closest|nearest|soonest|first|next)\s+deadline\b"
+    r"|\bdue\s+(?:first|soonest)\b",
+    re.IGNORECASE,
+)
+_LAST_DEADLINE = re.compile(
+    r"\b(?:latest|farthest|furthest|last)\s+deadline\b",
+    re.IGNORECASE,
+)
+_NO_DEADLINE = re.compile(r"\bno\s+(?:set\s+)?deadline\b", re.IGNORECASE)
+_DUE = re.compile(r"\b(?:due|overdue)\b", re.IGNORECASE)
+
+# Titles named in the fallback summary.
+SUMMARY_TITLES_MAX = 3
+
+# The answer has one entry per task (about 50 tokens each), so the token
+# limit grows with the list; capped so a long list still ends in time (or
+# fails cleanly, and the backend plans by itself).
+ADVICE_BASE_TOKENS = 200
+ADVICE_TOKENS_PER_TASK = 60
+ADVICE_MAX_TOKENS = 4096
 
 SYSTEM_PROMPT = (
     "You are SmartStudent AI, a study planning assistant for university "
@@ -97,20 +143,27 @@ SYSTEM_PROMPT = (
     "1. Only advise on the tasks you are given. Never add a task that is "
     "not in the list, and never change a task's title, deadline or "
     "estimate.\n"
-    "2. Every task id you return must be copied exactly from the list.\n"
+    "2. Return every task in the list exactly once, with its id copied "
+    "exactly. Never leave a task out because time looks short: the app "
+    "decides what fits.\n"
     "3. Put the tasks in the order the student should work on them: a "
     "nearer deadline first, then a higher priority, then a task that takes "
     "longer.\n"
-    "4. For each task give 'minutes': how long one study session should "
-    "be, between 15 and 1440. Use the task's own estimate when it has one. "
-    "Keep the sum of a day within the daily limit and inside the free "
-    "times.\n"
-    "5. 'rationale' is one short sentence of plain text saying why, for "
-    "example 'Due this Friday and high priority.' No Markdown, no lists, "
-    "no line breaks.\n"
-    "6. 'summary' is one or two short plain-text sentences about the "
-    "period as a whole, or null when there is nothing to add.\n"
-    "7. Never invent a fact, a deadline, a course or a grade.\n\n"
+    "4. For each task give 'minutes': the total study time the task "
+    "needs in this period, between 15 and 1440. The app splits it into "
+    "sessions of at most 90 minutes with breaks, so do not give the length "
+    "of one session. Use the task's own estimate when it has one; "
+    "otherwise judge from the category and priority.\n"
+    "5. 'rationale' is one short sentence of plain text saying why the "
+    "task comes at this place, for example its priority, its category or "
+    "which deadline comes first. Name a task's priority only exactly as "
+    "it is listed. No Markdown, no lists, no line breaks.\n"
+    "6. 'summary' is always two or three short plain-text sentences about "
+    "the period as a whole: what to start with and what follows, by "
+    "title. Do not mention priorities in it.\n"
+    "7. Never write a date, a weekday, a time of day or any number in "
+    "'rationale' or 'summary': the app shows each deadline itself.\n"
+    "8. Never invent a fact, a deadline, a course or a grade.\n\n"
 
     "WHAT YOU CANNOT DO:\n"
     "- You cannot create, change, complete or delete tasks or study plans, "
@@ -121,8 +174,9 @@ SYSTEM_PROMPT = (
 
     "ANSWER FORMAT:\n"
     "Answer with one JSON object and nothing else:\n"
-    "{{\"summary\": \"…\" | null, \"tasks\": [{{\"task_id\": \"…\", "
-    "\"minutes\": 120, \"rationale\": \"…\"}}]}}\n"
+    "{{\"tasks\": [{{\"task_id\": \"…\", \"minutes\": …, "
+    "\"rationale\": \"…\"}}, …one entry for every task…], "
+    "\"summary\": \"…\"}}\n"
     "Write plain text inside the strings: no Markdown, no **bold**, no "
     "headings, no code fences, no line breaks inside a value."
 )
@@ -135,8 +189,8 @@ _USER_TEMPLATE = (
     "daily_study_minutes: {daily_study_minutes}\n\n"
     "FREE TIMES (local wall clock, Monday first)\n"
     "{free_times}\n\n"
-    "OPEN TASKS (id | title | course | category | priority | deadline | "
-    "estimate minutes)\n"
+    "OPEN TASKS (id | title | course | category | priority | deadline in "
+    "the student's local time | estimate minutes)\n"
     "{tasks}\n\n"
     "Answer with the JSON object described in your instructions."
 )
@@ -242,13 +296,85 @@ def _single_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def _rationale(text: object) -> str | None:
+def _names_a_date(text: str) -> bool:
+    return _DATE_WORDS.search(text) is not None
+
+
+def _misstates_priority(text: str, priority: str | None) -> bool:
+    """True when the text names a priority other than `priority` (None: any
+    priority named counts)."""
+
+    for match in _PRIORITY_WORDS.finditer(text):
+        word = (match.group(1) or match.group(2)).casefold()
+
+        if priority is None:
+            return True
+
+        if _PRIORITY_OF_WORD[word] != priority.strip().casefold():
+            return True
+
+    return False
+
+
+def _misstates_deadline(
+    text: str,
+    task: PlanTaskInput,
+    tasks: list[PlanTaskInput],
+) -> bool:
+    """True when the text compares the task's deadline wrongly."""
+
+    own = _deadline(task)
+
+    if _NO_DEADLINE.search(text) and own is not None:
+        return True
+
+    # "Medium priority task due next" for a task without a deadline.
+    if own is None and _DUE.search(text):
+        return True
+
+    claims_first = _FIRST_DEADLINE.search(text) is not None
+    claims_last = _LAST_DEADLINE.search(text) is not None
+
+    if not (claims_first or claims_last):
+        return False
+
+    if own is None:
+        return True
+
+    deadlines = [d for d in (_deadline(t) for t in tasks) if d is not None]
+
+    if claims_first and own != min(deadlines):
+        return True
+
+    return claims_last and own != max(deadlines)
+
+
+def _rationale(
+    text: object,
+    task: PlanTaskInput,
+    tasks: list[PlanTaskInput],
+) -> str | None:
     if not isinstance(text, str):
         return None
 
     plain = _single_line(to_plain_text(text))
 
-    return plain[:RATIONALE_MAX].strip() or None
+    if _names_a_date(plain):
+        logger.info("Planning advice dropped a rationale naming a date.")
+        return None
+
+    if _misstates_priority(plain, task.priority):
+        logger.info("Planning advice dropped a rationale's priority.")
+        return None
+
+    if _misstates_deadline(plain, task, tasks):
+        logger.info("Planning advice dropped a rationale's deadline.")
+        return None
+
+    plain = plain[:RATIONALE_MAX].strip()
+
+    # The model sometimes starts in lower case ("highest priority exam").
+    return plain[:1].upper() + plain[1:] or None
 
 
 def _summary(text: object) -> str | None:
@@ -257,7 +383,36 @@ def _summary(text: object) -> str | None:
 
     plain = to_plain_text(text)
 
+    if (
+        _names_a_date(plain)
+        or _misstates_priority(plain, None)
+        or _FIRST_DEADLINE.search(plain)
+        or _LAST_DEADLINE.search(plain)
+        or _NO_DEADLINE.search(plain)
+    ):
+        logger.info("Planning advice dropped a summary naming a date.")
+        return None
+
     return plain[:SUMMARY_MAX].strip() or None
+
+
+def _fallback_summary(
+    items: list[TaskAdviceItem],
+    tasks: list[PlanTaskInput],
+) -> str:
+    """The suggested order in words, when the model gave no usable summary."""
+
+    titles = {task.id: task.title for task in tasks}
+    named = [titles[item.task_id] for item in items[:SUMMARY_TITLES_MAX]]
+    rest = len(items) - len(named)
+
+    if len(named) == 1:
+        text = f"Start with {named[0]}."
+    else:
+        text = f"Start with {named[0]}, then {', then '.join(named[1:])}"
+        text += f", and {rest} more." if rest else "."
+
+    return text[:SUMMARY_MAX]
 
 
 def _minutes(value: object) -> int | None:
@@ -282,21 +437,15 @@ def _minutes(value: object) -> int | None:
     return None
 
 
-def _advice_minutes(task: PlanTaskInput, advised: object) -> int:
-    """The student's own estimate wins; then the model's, then the category."""
+def _advice_minutes(task: PlanTaskInput, advised: object) -> int | None:
+    """The total minutes the task needs: the student's own estimate wins,
+    then the model's. None when neither gives one, so the backend uses its
+    own fallback by priority instead of a number the model never gave."""
 
     if task.estimated_minutes is not None:
         return max(MINUTES_MIN, min(MINUTES_MAX, task.estimated_minutes))
 
-    model_minutes = _minutes(advised)
-
-    if model_minutes is not None:
-        return model_minutes
-
-    return CATEGORY_MINUTES.get(
-        task.category.strip().casefold(),
-        CATEGORY_MINUTES["other"],
-    )
+    return _minutes(advised)
 
 
 def _deadline(task: PlanTaskInput) -> datetime | None:
@@ -394,7 +543,7 @@ def _parse_advice(raw: str, tasks: list[PlanTaskInput]) -> tuple[
                     TaskAdviceItem(
                         task_id=task.id,
                         minutes=_advice_minutes(task, entry.get("minutes")),
-                        rationale=_rationale(entry.get("rationale")),
+                        rationale=_rationale(entry.get("rationale"), task, tasks),
                     )
                 )
     else:
@@ -403,6 +552,8 @@ def _parse_advice(raw: str, tasks: list[PlanTaskInput]) -> tuple[
     if not items:
         logger.warning("Planning advice covered none of the tasks.")
         raise OllamaUnavailableError()
+
+    advised = len(items)
 
     for task in _deterministic_order(tasks):
         if task.id in seen:
@@ -415,6 +566,10 @@ def _parse_advice(raw: str, tasks: list[PlanTaskInput]) -> tuple[
                 rationale=None,
             )
         )
+
+    if summary is None:
+        # Named in the model's order; tasks it left out aren't its advice.
+        summary = _fallback_summary(items[:advised], tasks)
 
     return items, summary
 
@@ -429,11 +584,74 @@ def _format_free_times(free_times: list[FreeTimeSlotInput]) -> str:
     )
 
 
-def _format_tasks(tasks: list[PlanTaskInput]) -> str:
+def _answer_schema(tasks: list[PlanTaskInput]) -> dict:
+    """The answer's JSON schema for Ollama's structured output.
+
+    Without it qwen2.5:3b often stopped after one or two tasks. The ids are
+    an enum and the list has one entry per task, so the model can neither
+    invent an id nor leave a task out. "tasks" comes before "summary": with
+    the summary first, the rationales misstated deadlines more often.
+    """
+
+    return {
+        "type": "object",
+        "properties": {
+            "tasks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": {
+                            "type": "string",
+                            "enum": [task.id for task in tasks],
+                        },
+                        "minutes": {"type": "integer"},
+                        "rationale": {"type": "string"},
+                    },
+                    "required": ["task_id", "minutes", "rationale"],
+                },
+                "minItems": len(tasks),
+                "maxItems": len(tasks),
+            },
+            "summary": {"type": "string"},
+        },
+        "required": ["tasks", "summary"],
+    }
+
+
+def _local_deadline(task: PlanTaskInput, zone: ZoneInfo) -> str:
+    """The deadline with its weekday in the student's zone, so the model
+    orders by the day the student sees (a UTC time can be a day off)."""
+
+    moment = (task.due_at or "").strip()
+
+    if moment:
+        try:
+            parsed = datetime.fromisoformat(moment.replace("Z", "+00:00"))
+        except ValueError:
+            return moment
+
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+
+        return parsed.astimezone(zone).strftime("%A %Y-%m-%d %H:%M")
+
+    day = (task.due_date or "").strip()
+
+    if day:
+        try:
+            return date.fromisoformat(day).strftime("%A %Y-%m-%d")
+        except ValueError:
+            return day
+
+    return "no deadline"
+
+
+def _format_tasks(tasks: list[PlanTaskInput], zone: ZoneInfo) -> str:
     return "\n".join(
         f"- {task.id} | {task.title} | {task.course or '-'} | "
         f"{task.category} | {task.priority} | "
-        f"{task.due_at or task.due_date or '-'} | "
+        f"{_local_deadline(task, zone)} | "
         f"{task.estimated_minutes or '-'}"
         for task in tasks
     )
@@ -471,7 +689,11 @@ def run_plan_advice_llm(
             else "no limit"
         ),
         free_times=_format_free_times(free_times),
-        tasks=_format_tasks(tasks),
+        # Listed in the backend's own order: the small model tends to
+        # keep the list's order, and this one is safe for deadlines.
+        tasks=_format_tasks(
+            _deterministic_order(tasks), ZoneInfo(request.timezone)
+        ),
     )
 
     raw = _ollama_chat(
@@ -479,11 +701,14 @@ def run_plan_advice_llm(
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        response_format="json",
+        response_format=_answer_schema(tasks),
         timeout=timeout or PLAN_ADVICE_TIMEOUT_SECONDS,
         options={
             "temperature": 0.1,
-            "num_predict": ADVICE_MAX_TOKENS,
+            "num_predict": min(
+                ADVICE_MAX_TOKENS,
+                ADVICE_BASE_TOKENS + ADVICE_TOKENS_PER_TASK * len(tasks),
+            ),
         },
     )
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -117,7 +118,7 @@ def _answer(**overrides) -> str:
             {
                 "task_id": EXAM_ID,
                 "minutes": 60,
-                "rationale": "Due this Friday.",
+                "rationale": "High priority, so it comes first.",
             }
         ],
     }
@@ -239,10 +240,17 @@ def test_the_model_is_called_with_plain_json_and_a_bounded_timeout(
     )
 
     assert captured["model"] == config.OLLAMA_MODEL
-    # Plain JSON, not a schema: qwen2.5:3b answers far better this way.
-    assert captured["format"] == "json"
+    # A schema: without it qwen2.5:3b often stopped after one or two tasks.
+    schema = captured["format"]
+    items = schema["properties"]["tasks"]
+    assert list(schema["properties"]) == ["tasks", "summary"]
+    assert items["items"]["properties"]["task_id"]["enum"] == [EXAM_ID]
+    assert items["minItems"] == items["maxItems"] == 1
     assert captured["options"]["temperature"] == 0.1
-    assert captured["options"]["num_predict"] == 600
+    # The token limit grows with the number of tasks.
+    assert captured["options"]["num_predict"] == (
+        plan_advice.ADVICE_BASE_TOKENS + plan_advice.ADVICE_TOKENS_PER_TASK
+    )
     assert captured["timeout"] == config.PLAN_ADVICE_TIMEOUT_SECONDS
 
     system = captured["messages"][0]["content"]
@@ -255,6 +263,291 @@ def test_the_model_is_called_with_plain_json_and_a_bounded_timeout(
     assert "daily_study_minutes: 120" in user
     assert "monday: 09:00-11:00" in user
     assert EXAM_ID in user and "Networking Exam" in user
+    # Minutes are the task's total, not one session.
+    assert "total study time" in system
+    assert "Due this Friday" not in system
+
+
+def test_deadlines_reach_the_model_in_local_time_with_the_weekday(
+    monkeypatch,
+):
+    captured = _fake_ollama(monkeypatch, _answer())
+
+    plan_advice.run_plan_advice_llm(
+        _request(),
+        free_times=[],
+        tasks=[
+            _task(due_date_only=True, due_date="2026-12-03"),
+            # 21:30 UTC is already Saturday in Istanbul (UTC+3).
+            _task(id=PROJECT_ID, due_at="2026-12-04T21:30:00Z"),
+            _task(id=QUIZ_ID),
+        ],
+    )
+
+    user = captured["messages"][-1]["content"]
+    assert "Thursday 2026-12-03 |" in user
+    assert "Saturday 2026-12-05 00:30 |" in user
+    assert "| no deadline |" in user
+
+
+@pytest.mark.parametrize(
+    "rationale",
+    [
+        "Due this Friday and high priority.",
+        "Exam on Thursday.",
+        "Due Dec 3.",
+        "Due tomorrow.",
+        "Needs 2 hours.",
+        "Due next week, so start early.",
+        "The deadline is at 23:59.",
+    ],
+)
+def test_a_rationale_naming_a_date_is_dropped(monkeypatch, rationale):
+    # The backend then shows its own deadline text in the student's zone.
+    _fake_ollama(
+        monkeypatch,
+        _answer(
+            tasks=[
+                {"task_id": EXAM_ID, "minutes": 60, "rationale": rationale}
+            ]
+        ),
+    )
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(), free_times=[], tasks=[_task()]
+    )
+
+    assert response.tasks[0].rationale is None
+
+
+@pytest.mark.parametrize(
+    "rationale",
+    [
+        "High priority, so it comes first.",
+        "A project takes longer, so start it early.",
+        "Its deadline comes before the quiz's.",
+        "Monitor your progress on the reading.",
+    ],
+)
+def test_a_rationale_without_a_date_is_kept(monkeypatch, rationale):
+    _fake_ollama(
+        monkeypatch,
+        _answer(
+            tasks=[
+                {"task_id": EXAM_ID, "minutes": 60, "rationale": rationale}
+            ]
+        ),
+    )
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(), free_times=[], tasks=[_task()]
+    )
+
+    assert response.tasks[0].rationale == rationale
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [None, "", "Start with the exam on Friday.", "Study 3 hours a day."],
+)
+def test_a_missing_or_dated_summary_falls_back_to_the_order(
+    monkeypatch, summary
+):
+    _fake_ollama(
+        monkeypatch,
+        _answer(
+            summary=summary,
+            tasks=[
+                {"task_id": PROJECT_ID, "minutes": 240},
+                {"task_id": EXAM_ID, "minutes": 180},
+            ],
+        ),
+    )
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(),
+        free_times=[],
+        tasks=[
+            _task(),
+            _task(id=PROJECT_ID, title="Database Project"),
+            _task(id=QUIZ_ID, title="Algorithms Quiz"),
+        ],
+    )
+
+    # Only the tasks the model ordered are named, in its order.
+    assert response.summary == (
+        "Start with Database Project, then Networking Exam."
+    )
+
+
+def test_the_token_limit_is_capped(monkeypatch):
+    first_id = str(uuid.UUID(int=1))
+    captured = _fake_ollama(
+        monkeypatch, _answer(tasks=[{"task_id": first_id, "minutes": 60}])
+    )
+
+    plan_advice.run_plan_advice_llm(
+        _request(),
+        free_times=[],
+        tasks=[
+            _task(id=str(uuid.UUID(int=index + 1)), title=f"Task {index}")
+            for index in range(100)
+        ],
+    )
+
+    assert captured["options"]["num_predict"] == plan_advice.ADVICE_MAX_TOKENS
+
+
+@pytest.mark.parametrize(
+    ("rationale", "priority", "kept"),
+    [
+        ("Highest priority exam.", "high", True),
+        ("High priority, so it comes first.", "high", True),
+        ("Low priority quiz.", "low", True),
+        ("Highest priority and the exam comes first.", "low", False),
+        ("Medium priority project.", "high", False),
+        ("Lowest priority task.", "medium", False),
+        ("Urgent priority.", "low", False),
+    ],
+)
+def test_a_rationale_must_name_its_own_priority(
+    monkeypatch, rationale, priority, kept
+):
+    _fake_ollama(
+        monkeypatch,
+        _answer(
+            tasks=[
+                {"task_id": EXAM_ID, "minutes": 60, "rationale": rationale}
+            ]
+        ),
+    )
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(), free_times=[], tasks=[_task(priority=priority)]
+    )
+
+    assert (response.tasks[0].rationale == rationale) is kept
+
+
+@pytest.mark.parametrize(
+    ("rationale", "task_id", "kept"),
+    [
+        # The quiz is due first, the project last, the reading has none.
+        ("The earliest deadline, so start here.", QUIZ_ID, True),
+        ("The earliest deadline, so start here.", EXAM_ID, False),
+        ("Has the closest deadline.", PROJECT_ID, False),
+        ("The latest deadline, so it can wait.", PROJECT_ID, True),
+        ("The farthest deadline.", QUIZ_ID, False),
+        ("No deadline, so it comes last.", ASSIGNMENT_ID, True),
+        ("No deadline, so it comes last.", EXAM_ID, False),
+        ("Medium priority task due next.", ASSIGNMENT_ID, False),
+        ("Due next, so start early.", EXAM_ID, True),
+        ("The earliest deadline.", ASSIGNMENT_ID, False),
+    ],
+)
+def test_a_rationale_must_compare_deadlines_correctly(
+    monkeypatch, rationale, task_id, kept
+):
+    tasks = [
+        _task(id=QUIZ_ID, title="Quiz", due_date="2026-12-02"),
+        _task(id=EXAM_ID, title="Exam", due_date="2026-12-04"),
+        _task(id=PROJECT_ID, title="Project", due_at="2026-12-06T10:00:00Z"),
+        _task(id=ASSIGNMENT_ID, title="Reading"),
+    ]
+    _fake_ollama(
+        monkeypatch,
+        _answer(
+            tasks=[
+                {"task_id": task_id, "minutes": 60, "rationale": rationale}
+            ]
+        ),
+    )
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(), free_times=[], tasks=tasks
+    )
+
+    advice = {item.task_id: item.rationale for item in response.tasks}
+    assert (advice[task_id] == rationale) is kept
+
+
+def test_a_lower_case_rationale_is_capitalised(monkeypatch):
+    _fake_ollama(
+        monkeypatch,
+        _answer(
+            tasks=[
+                {
+                    "task_id": EXAM_ID,
+                    "minutes": 60,
+                    "rationale": "highest priority exam",
+                }
+            ]
+        ),
+    )
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(), free_times=[], tasks=[_task()]
+    )
+
+    assert response.tasks[0].rationale == "Highest priority exam"
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Start with the exam, it has the highest priority.",
+        "Begin with the task with the earliest deadline.",
+        "The reading has no deadline, so it comes last.",
+    ],
+)
+def test_a_summary_naming_priorities_or_deadlines_falls_back(
+    monkeypatch, summary
+):
+    _fake_ollama(monkeypatch, _answer(summary=summary))
+
+    response = plan_advice.run_plan_advice_llm(
+        _request(), free_times=[], tasks=[_task()]
+    )
+
+    assert response.summary == "Start with Networking Exam."
+
+
+def test_tasks_reach_the_model_in_deadline_order(monkeypatch):
+    captured = _fake_ollama(
+        monkeypatch, _answer(tasks=[{"task_id": QUIZ_ID, "minutes": 60}])
+    )
+
+    plan_advice.run_plan_advice_llm(
+        _request(),
+        free_times=[],
+        tasks=[
+            _task(id=ASSIGNMENT_ID, title="Reading"),
+            _task(id=PROJECT_ID, title="Project", due_date="2026-12-06"),
+            _task(id=QUIZ_ID, title="Quiz", due_date="2026-12-02"),
+        ],
+    )
+
+    user = captured["messages"][-1]["content"]
+    assert user.index(QUIZ_ID) < user.index(PROJECT_ID) < user.index(
+        ASSIGNMENT_ID
+    )
+
+
+def test_the_fallback_summary_names_at_most_three_tasks():
+    tasks = [
+        _task(id=EXAM_ID, title="A"),
+        _task(id=PROJECT_ID, title="B"),
+        _task(id=QUIZ_ID, title="C"),
+        _task(id=ASSIGNMENT_ID, title="D"),
+    ]
+    items = [
+        plan_advice.TaskAdviceItem(task_id=task.id) for task in tasks
+    ]
+
+    assert plan_advice._fallback_summary(items, tasks) == (
+        "Start with A, then B, then C, and 1 more."
+    )
+    assert plan_advice._fallback_summary(items[:1], tasks) == "Start with A."
 
 
 def test_nothing_to_plan_short_circuits(monkeypatch):
@@ -369,15 +662,11 @@ def test_missing_tasks_are_appended_in_order(monkeypatch):
     ]
     # The exam is the only advised task; the rest have no rationale, so the
     # backend shows its own deadline text in the student's time zone.
-    assert response.tasks[0].rationale == "Due this Friday."
+    assert response.tasks[0].rationale == "High priority, so it comes first."
     assert [item.rationale for item in response.tasks[1:]] == [None] * 3
-    # Category defaults when neither the task nor the model gives minutes.
-    assert [item.minutes for item in response.tasks] == [
-        60,   # the model's answer
-        120,  # project
-        60,   # quiz
-        90,   # assignment
-    ]
+    # Only the model's own minutes; the rest are left to the backend's
+    # fallback by priority.
+    assert [item.minutes for item in response.tasks] == [60, None, None, None]
 
 
 def test_the_students_own_estimate_wins(monkeypatch):
@@ -404,14 +693,13 @@ def test_the_students_own_estimate_wins(monkeypatch):
         (1441, 1440),
         (90, 90),
         ("75", 75),
-        # An exam has no estimate, so unusable minutes fall back to its
-        # category default of 120.
-        ("not a number", 120),
-        (None, 120),
-        (True, 120),
-        (float("nan"), 120),
-        (float("inf"), 120),
-        (float("-inf"), 120),
+        # Unusable minutes are no answer: the backend's fallback applies.
+        ("not a number", None),
+        (None, None),
+        (True, None),
+        (float("nan"), None),
+        (float("inf"), None),
+        (float("-inf"), None),
     ],
 )
 def test_minutes_are_clamped_or_fall_back(monkeypatch, advised, expected):
@@ -786,11 +1074,16 @@ def test_live_model_advises_on_open_tasks():
         tasks=tasks,
     )
 
-    # Every open task got advice, and only task ids that exist.
-    assert [item.task_id for item in response.tasks] == [
+    # Every open task got advice exactly once, and only ids that exist.
+    # The order is the model's; the backend checks it against deadlines.
+    assert sorted(item.task_id for item in response.tasks) == [
         EXAM_ID,
         PROJECT_ID,
     ]
-    assert all(15 <= item.minutes <= 1440 for item in response.tasks)
-    assert all(item.rationale for item in response.tasks)
-    assert "**" not in (response.summary or "")
+    assert all(
+        item.minutes is None or 15 <= item.minutes <= 1440
+        for item in response.tasks
+    )
+    # Always a summary (the model's or the order in words), never Markdown.
+    assert response.summary
+    assert "**" not in response.summary
