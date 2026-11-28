@@ -388,11 +388,24 @@ def _has_completed_work(text: str) -> bool:
     return _contains_any_word(text, COMPLETED_WORK_MARKERS)
 
 
+# A clause cut off its subject by the splitter ("I also | have a quiz on
+# Friday", "I study and | have an exam") starts like a question but is a
+# statement. "Have I got any exams?" names a subject after the verb.
+# "Have a look at my essay" is a request, not a task the student has.
+_SUBJECTLESS_STATEMENT = re.compile(
+    r"(?:have|has)\s+(?:a|an|to|got|another|some|two|three|several)\b"
+    r"(?!\s+(?:look|go|try|chance|think)\b)"
+)
+
+
 def _is_question(clause: str) -> bool:
     clause = clause.strip()
 
     if clause.endswith("?"):
         return True
+
+    if _SUBJECTLESS_STATEMENT.match(clause):
+        return False
 
     first_word = re.match(r"[a-z']+", clause)
 

@@ -1,3 +1,5 @@
+import pytest
+
 from app.agents.chat_orchestrator import detect_chat_intents
 
 
@@ -273,3 +275,33 @@ def test_follow_up_with_professor_history_does_not_extract():
     )
 
     assert result.extract_tasks is False
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # The splitter cuts at "also"/"and", leaving "have a quiz ..."
+        # without its subject; that is a statement, not a question.
+        "I also have a chemistry quiz on Friday",
+        "Help me plan my week, I also have a chemistry quiz on Friday",
+        "I study physics and have an exam next week",
+        "I also have to submit my lab report by Monday",
+        "She said I also have another essay due tomorrow",
+    ],
+)
+def test_a_clause_cut_off_its_subject_still_extracts(message):
+    assert detect_chat_intents(message).extract_tasks is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Have I got any exams?",
+        "Has the exam been graded?",
+        "Have a look at my essay",
+        "have a go at my lab report",
+        "I also have a question about recursion",
+    ],
+)
+def test_questions_and_requests_still_do_not_extract(message):
+    assert detect_chat_intents(message).extract_tasks is False
