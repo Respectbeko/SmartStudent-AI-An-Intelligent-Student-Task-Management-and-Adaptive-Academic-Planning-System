@@ -65,6 +65,13 @@ WEEKDAYS = (
 # scheduler uses when it plans without the AI.
 _PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 
+# The backend's own minutes for a task without an estimate
+# (backend/app/planner.py FALLBACK_MINUTES). The model must give a number for
+# every task, so for one without an estimate it often guessed the minimum
+# (15 minutes for a high-priority midterm). Advice below these is dropped and
+# the backend's fallback applies instead.
+FALLBACK_MINUTES = {"high": 180, "medium": 120, "low": 60}
+
 DONE_STATUSES = frozenset({"done"})
 
 # The backend's planner uses this day when the student has set no free times
@@ -93,14 +100,14 @@ _DATE_WORDS = re.compile(
 # A rationale may name only its own task's priority; a summary, which can't
 # be matched to one task, may name none.
 _PRIORITY_WORDS = re.compile(
-    r"\b(high|higher|highest|medium|low|lower|lowest|top|urgent)\b"
-    r"(?:\s+|-)priority\b|\bpriority\s+(high|medium|low)\b",
+    r"\b(high|higher|highest|medium|mid|middle|low|lower|lowest|top|urgent)\b"
+    r"(?:\s+|-)priority\b|\bpriority\s+(high|medium|mid|low)\b",
     re.IGNORECASE,
 )
 _PRIORITY_OF_WORD = {
     "high": "high", "higher": "high", "highest": "high", "top": "high",
-    "urgent": "high", "medium": "medium", "low": "low", "lower": "low",
-    "lowest": "low",
+    "urgent": "high", "medium": "medium", "mid": "medium",
+    "middle": "medium", "low": "low", "lower": "low", "lowest": "low",
 }
 
 # Deadline comparisons the model got wrong ("no deadline" for a task that
@@ -439,13 +446,21 @@ def _minutes(value: object) -> int | None:
 
 def _advice_minutes(task: PlanTaskInput, advised: object) -> int | None:
     """The total minutes the task needs: the student's own estimate wins,
-    then the model's. None when neither gives one, so the backend uses its
-    own fallback by priority instead of a number the model never gave."""
+    then the model's. None when neither gives one, or when the model's is
+    below the backend's fallback for the task's priority, so the backend
+    uses its own fallback instead of a number the model guessed."""
 
     if task.estimated_minutes is not None:
         return max(MINUTES_MIN, min(MINUTES_MAX, task.estimated_minutes))
 
-    return _minutes(advised)
+    minutes = _minutes(advised)
+    floor = FALLBACK_MINUTES.get(task.priority.strip().casefold())
+
+    if minutes is not None and floor is not None and minutes < floor:
+        logger.info("Planning advice dropped minutes below the fallback.")
+        return None
+
+    return minutes
 
 
 def _deadline(task: PlanTaskInput) -> datetime | None:
