@@ -78,7 +78,8 @@ class PlanAdviceRequest(TimeContextModel):
     student_id: str
     start_date: date
     end_date: date
-    daily_study_minutes: int = Field(ge=15, le=1440)
+    # None: the student set no daily limit (the backend sends null then).
+    daily_study_minutes: int | None = Field(default=None, ge=15, le=1440)
     free_times: list[FreeTimeSlotInput] | None = None
     tasks: list[PlanTaskInput] | None = None
 

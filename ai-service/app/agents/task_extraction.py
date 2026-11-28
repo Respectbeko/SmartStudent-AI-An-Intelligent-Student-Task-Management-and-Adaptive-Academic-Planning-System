@@ -32,14 +32,15 @@ logger = logging.getLogger(__name__)
 
 def _ollama_chat(
     messages: list[dict[str, str]],
-    response_format: dict | None,
+    response_format: dict | str | None,
     timeout: float | None = None,
     options: dict | None = None,
 ) -> str:
     """Call Ollama with a bounded timeout and a safe failure mode.
 
-    `response_format` is a JSON schema for structured answers, or None for
-    plain text. `timeout` defaults to OLLAMA_TIMEOUT_SECONDS.
+    `response_format` is a JSON schema for structured answers, "json" for
+    any JSON object, or None for plain text. `timeout` defaults to
+    OLLAMA_TIMEOUT_SECONDS.
 
     Connection problems, server/model errors, and timeouts become
     `OllamaUnavailableError`, which the endpoint maps to a 503. Logs contain
