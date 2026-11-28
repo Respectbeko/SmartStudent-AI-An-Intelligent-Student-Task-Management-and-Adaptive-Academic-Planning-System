@@ -86,7 +86,7 @@ class ProposalReviewTest {
         rule.onNodeWithText(string(R.string.proposals_title)).assertIsDisplayed()
 
         rule.onNodeWithText("Midterm exam").performClick() // untick
-        rule.onNodeWithText(plural(R.plurals.proposals_confirm, 1)).performClick()
+        rule.onNodeWithText(plural(R.plurals.proposals_confirm, 1)).performSemanticsAction(SemanticsActions.OnClick)
 
         rule.waitUntilAtLeastOneExists(hasText(plural(R.plurals.chat_proposals_added, 1)), timeoutMillis = 5_000)
         assertTrue("Lab report 1" in titles())
@@ -115,9 +115,11 @@ class ProposalReviewTest {
         // The confirm endpoint can't take an estimate (contract v0.5), so the review has no estimate field.
         rule.onNodeWithText(string(R.string.task_field_estimate)).assertDoesNotExist()
         rule.onNode(hasSetTextAction() and hasText(string(R.string.task_field_title))).performTextInput("Lab report 1: circuits")
-        rule.onNodeWithText(string(R.string.action_done)).performClick()
+        // Done and confirm sit in the sheet too: press them through their click action, like openEditor.
+        rule.onNodeWithText(string(R.string.action_done)).performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitUntilDoesNotExist(hasSetTextAction() and hasText("Lab report 1: circuits"), timeoutMillis = 5_000)
 
-        rule.onNodeWithText(plural(R.plurals.proposals_confirm, 2)).performClick()
+        rule.onNodeWithText(plural(R.plurals.proposals_confirm, 2)).performSemanticsAction(SemanticsActions.OnClick)
 
         rule.waitUntilAtLeastOneExists(hasText(plural(R.plurals.chat_proposals_added, 2)), timeoutMillis = 5_000)
         assertTrue("Lab report 1: circuits" in titles())
