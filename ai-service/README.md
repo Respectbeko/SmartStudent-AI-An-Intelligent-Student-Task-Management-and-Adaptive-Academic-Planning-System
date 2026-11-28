@@ -20,6 +20,7 @@ FastAPI internal microservice powering local LLM inference (Ollama), structured 
 ### Sprint 3 — Study Planning Advice
 - **Adaptive Study Plan Advice (`app/schemas/plan_advice.py`, `app/agents/plan_advice.py`):** Recommends task priority ordering, the total minutes per task (`15–1440`; the student's `estimated_minutes` wins, and the model's minutes below the backend's fallback for the task's priority, 180/120/60, become `null` so the backend uses that fallback), single-line plain-text rationales (max 300 chars), and a plain-text period summary (max 1,000 chars) via `POST /internal/v1/plan-advice` (`PLAN_ADVICE_TIMEOUT_SECONDS=50`).
 - **MCP Input Resolution & Deterministic Safeguards:** Fetches open tasks (`list_tasks`) and weekly free times (`get_availability`, expanding `default_day` across all weekdays when `uses_default` is `true`) whenever omitted in the request. Short-circuits immediately without calling Ollama when no open tasks remain, drops unknown or duplicate task IDs, strips Markdown, and appends any omitted tasks in deterministic deadline/priority order.
+- **Multi-Agent Chat Workflow (`app/agents/workflow.py`):** Every chat message runs through an orchestrator that hands a shared `ChatWorkflowState` from agent to agent: the Task Agent (MCP `list_tasks`, task extraction), the Planning Agent (MCP `get_availability`, plan advice) and the Reply Agent (generated answer). A planning request (*"Help me plan my week"*, *"What should I work on first?"*) is a handoff: the Task Agent collects the open tasks, the Planning Agent advises on exactly those for the coming 7 days, and the chat shows the suggested order, says nothing was saved and points to the app's Plan tab. Each step (agent, action, outcome, time) is recorded in the state; no wire-format change (see `docs/agent_workflow.md`, section 4.3).
 
 ## 2. Internal Endpoints
 
@@ -76,7 +77,7 @@ cd ai-service
 ..\.venv\Scripts\python.exe -m pytest
 ```
 
-- **Full Suite (Sprint 3):** **378 automated tests** covering request/response schemas, internal authentication, chat intent detection, bounded conversation history, MCP client transport and validation (`list_tasks`, `get_task`, `get_availability`), planning advice fallbacks/clamping, controlled `503` failure paths, and live Ollama inference.
+- **Full Suite (Sprint 3):** **467 automated tests** covering request/response schemas, internal authentication, chat intent detection, the agent workflow and its planning handoff, bounded conversation history, MCP client transport and validation (`list_tasks`, `get_task`, `get_availability`), planning advice fallbacks/clamping, controlled `503` failure paths, and live Ollama inference.
 - **Live Ollama Tests:** The 20 tests marked `ollama` run against local `qwen2.5:3b` and are automatically skipped if Ollama is unavailable. Run only live model tests with:
   ```powershell
   ..\.venv\Scripts\python.exe -m pytest -m ollama
