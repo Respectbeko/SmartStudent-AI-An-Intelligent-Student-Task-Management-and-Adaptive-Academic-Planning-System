@@ -100,7 +100,7 @@ cd ai-service
 ..\.venv\Scripts\python.exe -m pytest
 ```
 
-- **Full Suite (Sprint 4):** **570 automated tests** covering request/response schemas, internal authentication, chat intent detection, the agent workflow and its planning handoff, bounded conversation history, MCP client transport and validation (`list_tasks`, `get_task`, `get_availability`), planning advice fallbacks/clamping, document extraction/chunking/embeddings/ChromaDB tenant isolation, RAG Q&A citations and abstention, document task extraction, controlled `503` failure paths, and live Ollama inference.
+- **Full Suite (Sprint 4):** **614 automated tests** covering request/response schemas, internal authentication, chat intent detection, the agent workflow and its planning handoff, bounded conversation history, MCP client transport and validation (`list_tasks`, `get_task`, `get_availability`), planning advice fallbacks/clamping, document extraction/chunking/embeddings/ChromaDB tenant isolation, RAG Q&A citations, quote checks and abstention, document task extraction, controlled `503` failure paths, and live Ollama inference.
 - **Live Ollama Tests:** The 22 tests marked `ollama` run against local `qwen2.5:3b` and `nomic-embed-text` and are automatically skipped if Ollama is unavailable. Run only live model tests with:
   ```powershell
   ..\.venv\Scripts\python.exe -m pytest -m ollama
