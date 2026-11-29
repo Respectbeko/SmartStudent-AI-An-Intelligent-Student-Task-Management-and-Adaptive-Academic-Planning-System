@@ -1,6 +1,6 @@
 # Sprint 4 retrospective
 
-**Status: draft.** Person S and Person J have added their rows below. Person Z's row and the team's agreement on the actions are still open.
+**Status: draft.** All three rows are in below. The team's agreement on the actions is still open.
 
 **Sprint:** 4, RAG and academic assistant (about 2026-11-27 to 2026-11-29).
 **Result:** the app and backend parts were on `main` on 2026-11-27 (#56, #57, with fixes #60, #61, #63). The AI part was opened on 2026-11-28 (#79, #80), checked live, fixed (#81, #82) and merged on 2026-11-29. The deliverable, a RAG-based academic assistant in the Android app, works end to end with the real models.
@@ -14,7 +14,7 @@
 
 ## What didn't go well
 - **Fixes to a teammate's code were merged without his review.** #81 and #82 change Person Z's code. #82 was merged a minute after it was opened. This was a Sprint 3 action.
-- **#7 wasn't checked at mid-sprint.** Person Z's and the Agile items were still unticked at the end of the sprint, and the "Academic Agent" item turned out to have no separate agent behind it.
+- **#7 wasn't checked at mid-sprint.** Person Z's and the Agile items were still unticked at the end of the sprint.
 - **Person Z still couldn't run the whole chain himself** (to confirm). Every live check happened on Person S's laptop again.
 - **No demo was booked.** The Sprint 3 demo is still open, and the Sprint 4 demo has no date.
 - **The small model needs a lot of guarding.** `qwen2.5:3b` copied the whole syllabus into one field until the 300 s timeout, invented priorities and weeks, and answered with related facts. Each needed a schema limit or a check in code.
@@ -40,6 +40,7 @@
 | Book the Sprint 3 and Sprint 4 demos and the Sprint 5 demo date at the start of Sprint 5 | team | #7 |
 | Use the same quote check in chat as in Ask, and list sources with the best match first | Person Z | AI tests |
 | Add the SQLite quick start to `backend/README.md`, then run the backend on Person Z's machine with it | Person J, Person Z | #9 |
+| Warm up or check the embedding model at startup or before live demos, and run a contract smoke test against the backend early in Sprint 5 | Person Z | AI tests, #9 |
 
 ## Team additions
 
@@ -47,6 +48,6 @@
 |---|---|---|---|
 | Person S | All Sprint 4 app items are on `main` (#56, #61). The sample documents let the whole Documents tab be built and tested before the backend and AI service were ready. Bug checks found five app defects before merge and one after (#61). The end-to-end run on the emulator against the real backend and AI service passed with no errors. 318 unit tests, 36 UI tests, lint clean. | The app still uses fakes by default (`USE_BACKEND` is `false`), so the documents flow has been seen against the real services only in test builds. The TalkBack pass by hand is still open. Task extraction from a document is supported by the backend but has no screen. | Decide `USE_BACKEND` with the Sprint 5 demo build. Do the TalkBack pass before the final demo. |
 | Person J | All Sprint 4 backend items are on `main` (#57, #60, #63), 478 tests on SQLite and PostgreSQL. Uploads are checked by content, not by name, and are streamed with a size cap. Every document call is scoped to the student, deletion on the AI side is retried until it succeeds, and waiting documents are picked up again after a restart. The backend worked against a stand-in AI service until the real one was ready. | Two bugs were found only after merge (#60): DOCX citations with pages, and queue time counted towards the 15-minute limit. A flaky test needed its own fix (#63). Backend PRs were merged without a second reviewer again. The SQLite quick start from last sprint's action wasn't written. | Write the SQLite quick start first thing in Sprint 5. Run the integration tests against the real AI service in Sprint 5, and add the testing and architecture sections to `backend/README.md`. |
-| Person Z | _to be added_ | _to be added_ | _to be added_ |
+| Person Z | The full RAG ingestion and Q&A pipeline came on schedule: `POST /internal/v1/documents`, `DELETE /internal/v1/documents/{document_id}`, `POST /internal/v1/ask`, chat grounded in documents, and `document_id` in `POST /internal/v1/extract-tasks`. Each student's data is kept apart in ChromaDB, and the status and excerpt fields match `backend/app/ai_client.py`. 92 new automated tests, 570 in all, including live `nomic-embed-text` and `qwen2.5:3b` runs. | A few ChromaDB edge cases came up late, during integration testing: chunk IDs must be unique across the whole collection (across students), a filter with more than one condition needs a single `$and`, and the first `nomic-embed-text` embedding call is slow on a cold start. | Add an embedding model warm-up or preflight check at startup or before live demos. Run a quick contract smoke test against `backend/` early in Sprint 5, when the Document Agent joins the multi-agent workflow. |
 
 **Agreed on:** _not yet._

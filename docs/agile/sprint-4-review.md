@@ -1,6 +1,6 @@
 # Sprint 4 review: RAG and academic assistant
 
-**Status: draft.** Person Z's part is still open: his review of #81 and #82, the "Academic Agent" item, and his own notes. The demo hasn't been held yet (see "Demo session" below).
+**Status: draft.** Person Z's notes are still open. The demo hasn't been held yet (see "Demo session" below).
 
 **Sprint goal:** let students upload academic PDFs and ask questions grounded in their documents.
 **Planned deliverable:** a RAG-based academic assistant integrated into the Android application.
@@ -29,7 +29,7 @@ Checked against the Sprint 4 goal and items in #7 and the build order in `docs/r
 | Text extraction and chunking (PDF, DOCX, XLSX, images) | Met | #79; OCR for images only, as agreed with Person Z (#9, 7225746100) |
 | Embeddings and retrieval | Met | `nomic-embed-text`, ChromaDB, top 6 chunks, distance limit 0.75 |
 | RAG connected to the agent workflow | Met | The chat's Reply Agent gets the document chunks and returns citations |
-| An "Academic Agent" | Open: to confirm with Person Z | There is no separate agent class: Ask is `app/rag/qa.py`, chat uses the Reply Agent with the chunks |
+| An "Academic Agent" | Met | No separate agent class: Ask runs in `app/rag/qa.py`, and chat uses the Reply Agent with the document chunks |
 | Approved academic search through MCP | Met as agreed | MCP `list_documents` (read only); the search itself runs through `assistant/ask` (contract v0.5) |
 | Vision/OCR benchmark (`docs/rag_pipeline.md` §9.1 step 2) | Replaced | Person Z chose Tesseract OCR for images and no vision model (#9, 7225746100) |
 
@@ -103,7 +103,7 @@ Run it on one laptop with the Android emulator. It takes about 15 minutes.
 
 ## Backlog changes
 
-- Person Z's seven Sprint 4 items in #7: tick when he confirms them (the "Academic Agent" item depends on his answer).
+- Person Z's seven Sprint 4 items in #7: ticked on 2026-11-29.
 - Sprint 4 Agile items: "Test the integrated increment" can be ticked with this review; the others once this review is agreed.
 - Carried to Sprint 5: the AI items under "Known limits and feedback"; the TalkBack pass by hand; deciding `USE_BACKEND` for the demo build; the Sprint 3 and Sprint 4 demos.
 - Not planned: task extraction from a document in the app (the backend and AI service support it; it isn't a Person S item in #7); web citations (left out of Sprint 4 by agreement).
