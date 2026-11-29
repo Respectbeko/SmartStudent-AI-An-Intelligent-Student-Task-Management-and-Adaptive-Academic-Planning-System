@@ -16,7 +16,7 @@
 - **Fixes to a teammate's code were merged without his review.** #81 and #82 change Person Z's code. #82 was merged a minute after it was opened. This was a Sprint 3 action.
 - **#7 wasn't checked at mid-sprint.** Person Z's and the Agile items were still unticked at the end of the sprint.
 - **Person Z still couldn't run the whole chain himself** (to confirm). Every live check happened on Person S's laptop again.
-- **No demo was booked.** The Sprint 3 demo is still open, and the Sprint 4 demo has no date.
+- **No demo was booked during the sprint.** The Sprint 3 and Sprint 4 demos were held together only after the sprint, on 2026-11-29.
 - **The small model needs a lot of guarding.** `qwen2.5:3b` copied the whole syllabus into one field until the 300 s timeout, invented priorities and weeks, and answered with related facts. Each needed a schema limit or a check in code.
 
 ## Last sprint's actions
@@ -37,7 +37,7 @@
 |---|---|---|
 | Wait for the code owner's review before merging a PR that changes their area, or agree on a review deadline in the PR | everyone | PR reviews |
 | Check every #7 item against `main` at mid-sprint and at the end, and ask the owner straight away when one isn't clear | Person S | #7 |
-| Book the Sprint 3 and Sprint 4 demos and the Sprint 5 demo date at the start of Sprint 5 | team | #7 |
+| Book the Sprint 5 demo date at the start of Sprint 5 | team | #7 |
 | Use the same quote check in chat as in Ask, and list sources with the best match first | Person Z | AI tests |
 | Add the SQLite quick start to `backend/README.md`, then run the backend on Person Z's machine with it | Person J, Person Z | #9 |
 | Warm up or check the embedding model at startup or before live demos, and run a contract smoke test against the backend early in Sprint 5 | Person Z | AI tests, #9 |

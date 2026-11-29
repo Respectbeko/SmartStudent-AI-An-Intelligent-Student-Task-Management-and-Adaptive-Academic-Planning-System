@@ -1,6 +1,6 @@
 # Sprint 4 review: RAG and academic assistant
 
-**Status: draft.** Person Z's notes are still open. The demo hasn't been held yet (see "Demo session" below).
+**Status: draft.** The team held the demo on 2026-11-29, together with the Sprint 3 demo (see "Demo session" below). The team's agreement on the retrospective actions is still open.
 
 **Sprint goal:** let students upload academic PDFs and ask questions grounded in their documents.
 **Planned deliverable:** a RAG-based academic assistant integrated into the Android application.
@@ -94,16 +94,16 @@ Run it on one laptop with the Android emulator. It takes about 15 minutes.
 
 | | |
 |---|---|
-| Date | |
-| Attendees | |
-| AI service used | |
-| Shown | |
-| Feedback | |
-| New backlog items | |
+| Date | 2026-11-29, online on Microsoft Teams (screen share), together with the Sprint 3 demo |
+| Attendees | Person S, Person J, Person Z |
+| AI service used | real: `main` at `2b20d87`, Ollama with `qwen2.5:3b` and `nomic-embed-text` |
+| Shown | All 7 steps of the demo script, on the Android emulator against the real backend and AI service on Person S's laptop. |
+| Feedback | None |
+| New backlog items | None |
 
 ## Backlog changes
 
 - Person Z's seven Sprint 4 items in #7: ticked on 2026-11-29.
 - Sprint 4 Agile items: "Test the integrated increment" can be ticked with this review; the others once this review is agreed.
-- Carried to Sprint 5: the AI items under "Known limits and feedback"; the TalkBack pass by hand; deciding `USE_BACKEND` for the demo build; the Sprint 3 and Sprint 4 demos.
+- Carried to Sprint 5: the AI items under "Known limits and feedback"; the TalkBack pass by hand; deciding `USE_BACKEND` for the demo build. The Sprint 3 and Sprint 4 demos were held on 2026-11-29.
 - Not planned: task extraction from a document in the app (the backend and AI service support it; it isn't a Person S item in #7); web citations (left out of Sprint 4 by agreement).
