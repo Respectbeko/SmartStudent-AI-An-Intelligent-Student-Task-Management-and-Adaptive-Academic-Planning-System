@@ -91,6 +91,14 @@ def _fake_ollama(monkeypatch, content, **options):
     return captured
 
 
+def _answer_form(answer, quote=VERBATIM_EVIDENCE, asked_for="the midterm weight"):
+    """What the model writes for a document question: the answer form."""
+
+    return json.dumps(
+        {"asked_for": asked_for, "quote": quote, "answer": answer}
+    )
+
+
 def _ingest(content, content_type, filename="syllabus.pdf",
             document_id=DOCUMENT_ID, student_id=STUDENT_ID):
     """Store a document through the real pipeline, with fake embeddings."""
@@ -303,8 +311,10 @@ def test_a_grounded_answer_carries_its_citations(chroma, monkeypatch):
     _ingest(SYLLABUS.read_bytes(), PDF)
     _fake_ollama(
         monkeypatch,
-        "The midterm exam is 30% of the final grade "
-        "and covers Chapters 1 to 3.",
+        _answer_form(
+            "The midterm exam is 30% of the final grade "
+            "and covers Chapters 1 to 3."
+        ),
     )
 
     response = _ask()
@@ -328,26 +338,35 @@ def test_a_grounded_answer_carries_its_citations(chroma, monkeypatch):
 
 def test_the_prompt_carries_numbered_excerpts(monkeypatch, chroma):
     _ingest(SYLLABUS.read_bytes(), PDF)
-    captured = _fake_ollama(monkeypatch, "The answer.")
+    captured = _fake_ollama(monkeypatch, _answer_form("The answer."))
 
     _ask()
 
     user = captured["messages"][-1]["content"]
     assert user.startswith("Excerpts from the student's documents:")
+    assert "[1] syllabus.pdf (page 1):" in user
 
     system = captured["messages"][0]["content"]
-    assert "Use ONLY the numbered excerpts" in system
-    assert captured["format"] is None
+    assert "Use ONLY the excerpts" in system
+    assert captured["format"] == qa.ModelAnswer.model_json_schema()
     assert captured["options"]["temperature"] == 0.1
+    assert captured["options"]["num_predict"] == qa.ANSWER_MAX_TOKENS
 
 
 def test_a_docx_citation_has_no_page(chroma, monkeypatch):
     _ingest(_docx_bytes(), DOCX, filename="notes.docx")
-    _fake_ollama(monkeypatch, "The midterm exam is worth 30 percent.")
+    _fake_ollama(
+        monkeypatch,
+        _answer_form(
+            "The midterm exam is worth 30 percent.",
+            quote="The midterm exam is worth 30 percent.",
+        ),
+    )
 
     response = _ask()
 
     assert response.status_code == 200
+    assert response.json()["status"] == "answered"
     assert response.json()["citations"][0]["page"] is None
     assert response.json()["citations"][0]["filename"] == "notes.docx"
 
@@ -383,7 +402,10 @@ def test_a_document_that_does_not_answer_the_question_is_an_abstention(
     _ingest(SYLLABUS.read_bytes(), PDF)
     _fake_ollama(
         monkeypatch,
-        "The documents do not mention the course's attendance policy.",
+        _answer_form(
+            "The documents do not mention the course's attendance policy.",
+            quote="",
+        ),
     )
 
     response = _ask("What is the attendance policy?")
@@ -404,7 +426,7 @@ def test_another_students_documents_are_never_reached(chroma, monkeypatch):
         student_id=OTHER_STUDENT_ID,
         document_id=DOCUMENT_ID,
     )
-    _fake_ollama(monkeypatch, "The answer.")
+    _fake_ollama(monkeypatch, _answer_form("The answer."))
 
     response = _ask()
 
@@ -428,7 +450,7 @@ def test_a_named_document_is_searched(chroma, monkeypatch):
         PDF,
         document_id=SECOND_DOCUMENT_ID,
     )
-    _fake_ollama(monkeypatch, "The answer.")
+    _fake_ollama(monkeypatch, _answer_form("The answer."))
 
     response = _ask(document_ids=[DOCUMENT_ID])
 
@@ -440,7 +462,7 @@ def test_the_answer_is_plain_text(monkeypatch, chroma):
     _ingest(SYLLABUS.read_bytes(), PDF)
     from app.agents.chat_reply import to_plain_text
 
-    _fake_ollama(monkeypatch, "## Answer\n- **30%** of the grade")
+    _fake_ollama(monkeypatch, _answer_form("## Answer\n- **30%** of the grade"))
 
     response = _ask()
 
@@ -498,7 +520,7 @@ def test_ask_requires_the_key(monkeypatch):
 
 def test_ask_rejects_a_student_mismatch(chroma, monkeypatch):
     # Fake embeddings and a temporary store: no Ollama, no real ./data/chroma.
-    _fake_ollama(monkeypatch, "The answer.")
+    _fake_ollama(monkeypatch, _answer_form("The answer."))
 
     response = _ask(student_id=STUDENT_ID)
     other = {**HEADERS, "X-Student-ID": OTHER_STUDENT_ID}
@@ -1000,7 +1022,9 @@ def test_ask_shares_one_budget_between_search_and_answer(monkeypatch):
         return [_chunk()]
 
     monkeypatch.setattr(qa, "retrieve_relevant_chunks", fake_retrieve)
-    captured = _fake_ollama(monkeypatch, "The midterm exam is 30% of the grade.")
+    captured = _fake_ollama(
+        monkeypatch, _answer_form("The midterm exam is 30% of the grade.")
+    )
 
     response = _ask(document_ids=[DOCUMENT_ID])
 
@@ -1106,7 +1130,10 @@ def test_ask_shows_the_app_text_when_the_model_finds_nothing(chroma, monkeypatch
     _ingest(SYLLABUS.read_bytes(), PDF)
     _fake_ollama(
         monkeypatch,
-        "The excerpts do not provide the instructor's office phone number.",
+        _answer_form(
+            "The excerpts do not provide the instructor's office phone number.",
+            quote="",
+        ),
     )
 
     response = _ask(
@@ -1120,6 +1147,180 @@ def test_ask_shows_the_app_text_when_the_model_finds_nothing(chroma, monkeypatch
     assert body["citations"] == []
     # Not the model's "excerpts" sentence: the prompt's word stays inside.
     assert body["answer"] == qa.ABSTENTION
+
+
+# --- an answer counts only with a quote from the documents ------------------
+
+
+def _ask_with_form(monkeypatch, question, answer, quote):
+    _ingest(SYLLABUS.read_bytes(), PDF)
+    _fake_ollama(monkeypatch, _answer_form(answer, quote=quote))
+
+    return _ask(question=question, document_ids=[DOCUMENT_ID]).json()
+
+
+def test_related_facts_without_a_quote_are_not_an_answer(chroma, monkeypatch):
+    # Seen with qwen2.5:3b on the sample syllabus (2026-11-29), before the
+    # answer form: the final's weight given as where it is held.
+    body = _ask_with_form(
+        monkeypatch,
+        "Where is the final exam held?",
+        "The final exam covers all chapters and is 40% of the final grade.",
+        quote="",
+    )
+
+    assert body["status"] == "insufficient_evidence"
+    assert body["answer"] == qa.ABSTENTION
+    assert body["citations"] == []
+
+
+def test_a_quote_the_documents_do_not_hold_is_not_an_answer(
+    chroma, monkeypatch
+):
+    body = _ask_with_form(
+        monkeypatch,
+        "Where is the final exam held?",
+        "The final exam is held in room A101.",
+        quote="The final exam is held in room A101.",
+    )
+
+    assert body["status"] == "insufficient_evidence"
+    assert body["citations"] == []
+
+
+def test_a_related_quote_with_a_not_stated_answer_is_not_an_answer(
+    chroma, monkeypatch
+):
+    # Seen live: the weight line quoted, and the answer saying so itself.
+    body = _ask_with_form(
+        monkeypatch,
+        "What is the date of the final exam?",
+        "The date of the final exam is not specified in the syllabus.",
+        quote="Final Exam: 40% of the final grade, covering all chapters.",
+    )
+
+    assert body["status"] == "insufficient_evidence"
+    assert body["answer"] == qa.ABSTENTION
+
+
+def test_a_no_answer_with_its_quote_is_an_answer(chroma, monkeypatch):
+    # `admits_absent` took "do not include" for "not found" (3 in 5 live).
+    body = _ask_with_form(
+        monkeypatch,
+        "Does the midterm cover chapter 5?",
+        "The midterm covers Chapters 1 to 3, which do not include Chapter 5.",
+        quote="It covers Chapters 1 to 3",
+    )
+
+    assert body["status"] == "answered"
+    assert "Chapter 5" in body["answer"]
+    assert body["citations"]
+
+
+def test_a_later_sentence_about_a_missing_detail_keeps_the_answer(
+    chroma, monkeypatch
+):
+    body = _ask_with_form(
+        monkeypatch,
+        "When is the midterm exam?",
+        "The midterm exam is in week 7. Its start time is not given.",
+        quote="Week 7: Midterm Exam in the lecture slot",
+    )
+
+    assert body["status"] == "answered"
+
+
+def test_a_tidied_quote_still_counts(chroma, monkeypatch):
+    # Seen live: "Weeks 8-12" for the document's "Week 8-12".
+    body = _ask_with_form(
+        monkeypatch,
+        "Which chapters are taught in weeks 8 to 12?",
+        "Chapters 4, 5 and 6 are taught in weeks 8 to 12.",
+        quote="Weeks 8-12: Chapters 4, 5 and 6, project work begins.",
+    )
+
+    assert body["status"] == "answered"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "The midterm exam is 30% of the final grade.",
+        '{"asked_for": "the midterm weight", "quote": "Midterm Exam: 30%',
+        "{}",
+    ],
+)
+def test_an_answer_that_is_not_the_form_is_not_shown(
+    chroma, monkeypatch, content
+):
+    _ingest(SYLLABUS.read_bytes(), PDF)
+    _fake_ollama(monkeypatch, content)
+
+    body = _ask(document_ids=[DOCUMENT_ID]).json()
+
+    assert body["status"] == "insufficient_evidence"
+    assert body["answer"] == qa.EMPTY_ANSWER
+    assert body["citations"] == []
+
+
+def test_every_field_of_the_answer_form_is_required():
+    # With an optional field qwen2.5:3b wrote an empty `{}` (seen live).
+    schema = qa.ModelAnswer.model_json_schema()
+
+    assert set(schema["required"]) == {"asked_for", "quote", "answer"}
+    assert list(schema["properties"]) == ["asked_for", "quote", "answer"]
+
+
+@pytest.mark.parametrize(
+    ("quote", "expected"),
+    [
+        ("Midterm Exam: 30% of the final grade", True),
+        ("midterm exam: 30%   of the FINAL grade", True),
+        ("Weeks 8-12: Chapters 4, 5 and 6", True),
+        ("Chapter 6: The transport layer, TCP and UDP", True),
+        ("", False),
+        ("30%", False),
+        ("The final exam is held in room A101", False),
+        # One changed number is enough: it is not what the document says.
+        ("Midterm Exam: 35% of the final grade", False),
+        ("Final Exam: 40% of the final grade, held in week 9", False),
+    ],
+)
+def test_quote_in_excerpts(quote, expected):
+    chunks = [
+        retriever.RetrievedChunk(
+            chunk_id=f"{STUDENT_ID}:{DOCUMENT_ID}:0",
+            document_id=DOCUMENT_ID,
+            filename="syllabus.pdf",
+            page=1,
+            location="page 1",
+            text=(
+                "Midterm Exam: 30% of the final grade, held in week 7. "
+                "Final Exam: 40% of the final grade, covering all chapters. "
+                "Week 8-12: Chapters 4, 5 and 6, project work begins. "
+                "6. The transport layer, TCP and UDP"
+            ),
+            distance=0.1,
+        )
+    ]
+
+    assert qa.quote_in_excerpts(quote, chunks) is expected
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("The date of the final exam is not specified in the syllabus.", True),
+        ("The documents do not mention a room.", True),
+        ("There is no information about the office hours.", True),
+        ("The midterm covers Chapters 1 to 3, which do not include Chapter 5.",
+         False),
+        ("The final exam does not cover the lab sheets.", False),
+        ("The midterm is in week 7. Its start time is not given.", False),
+    ],
+)
+def test_says_not_stated(answer, expected):
+    assert qa.says_not_stated(answer) is expected
 
 
 # --- document task labels: checked in code, as for messages -----------------

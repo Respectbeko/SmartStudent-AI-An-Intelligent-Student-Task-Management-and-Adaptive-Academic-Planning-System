@@ -236,6 +236,8 @@ The top-$k$ chunk count and similarity threshold will remain configurable and be
 
 When no chunks exist for the requested `document_ids` or the highest vector similarity score falls below a configurable relevance threshold (e.g., cosine similarity `< 0.35`), `/internal/v1/ask` deterministically returns `status: "insufficient_evidence"`, a brief plain-text explanation stating the documents do not contain enough information, and `citations: []`—without calling `qwen2.5:3b` to generate a speculative answer. On the app-facing API, `answer` is `null` for this status and the app shows its own message, so the backend ignores the explanation text. The backend also turns an `answered` reply with no valid citations left after its checks into `insufficient_evidence`.
 
+When chunks do match, the model fills in a short JSON form, in this order: `asked_for` (what the question asks for), `quote` (the words from the excerpts that state it, or `""`) and `answer`. The reply counts as `answered` only when the quote really comes from the excerpts (most of its words, and every number in it) and the answer's first sentence doesn't say the documents don't state it. Related facts are not an answer: "where is the final exam held?" answered with the final's weight is `insufficient_evidence`. A reply that is not the form is not shown.
+
 ### 6.3 Citation Location Formats
 
 Each returned citation is `{document_id, page, location, excerpt}`: `page` (`int | null`), `location` (`str`), and a short quoted `excerpt`. The backend adds `document_name` from its database and cuts `excerpt` to 500 and `location` to 200 characters:
