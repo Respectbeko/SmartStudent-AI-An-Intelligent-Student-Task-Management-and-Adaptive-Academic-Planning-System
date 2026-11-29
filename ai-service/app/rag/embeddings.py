@@ -24,10 +24,10 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 32
 
 
-def _client() -> Client:
+def _client(timeout: float | None = None) -> Client:
     return Client(
         host=config.OLLAMA_BASE_URL,
-        timeout=config.EMBEDDING_TIMEOUT_SECONDS,
+        timeout=timeout or config.EMBEDDING_TIMEOUT_SECONDS,
     )
 
 
@@ -78,17 +78,20 @@ def _embed_batch(client: Client, texts: list[str]) -> list[list[float]]:
     return vectors
 
 
-def embed_texts(texts: list[str]) -> list[list[float]]:
+def embed_texts(
+    texts: list[str], timeout: float | None = None
+) -> list[list[float]]:
     """One vector per text, in the same order.
 
     An empty list answers an empty list without touching Ollama. Texts are
-    embedded as given, so the caller's order is always kept.
+    embedded as given, so the caller's order is always kept. `timeout` is
+    per call and defaults to EMBEDDING_TIMEOUT_SECONDS.
     """
 
     if not texts:
         return []
 
-    client = _client()
+    client = _client(timeout)
 
     try:
         vectors = []

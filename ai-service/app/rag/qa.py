@@ -10,12 +10,14 @@ sentence the model made up never reaches the student as a quote.
 import json
 import logging
 import re
+import time
 from datetime import date
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 
+from app import config
 from app.agents.chat_reply import to_plain_text
 from app.agents.deadline_words import appears_in
 from app.agents.task_extraction import (
@@ -24,7 +26,9 @@ from app.agents.task_extraction import (
     _normalise_labels,
     _normalise_proposal,
     _ollama_chat,
+    explicit_priority,
 )
+from app.errors import OllamaUnavailableError
 from app.rag.retriever import (
     RetrievedChunk,
     chunk_snippet,
@@ -46,6 +50,11 @@ logger = logging.getLogger(__name__)
 # seconds, so this stays well clear of that.
 DOCUMENT_EXTRACT_TIMEOUT_SECONDS = 300.0
 
+# The most the model may write for one document's tasks: about 20 tasks
+# with their quotes. A bound, so a model that runs on stops long before
+# the timeout.
+DOCUMENT_EXTRACT_MAX_TOKENS = 3072
+
 # Enough for a few paragraphs of answer, and keeps qwen2.5:3b fast.
 ANSWER_MAX_TOKENS = 450
 
@@ -53,12 +62,20 @@ ANSWER_MAX_TOKENS = 450
 CITATION_LIMIT = 5
 
 # An answer that says the documents don't hold the answer gets no citations.
+# The verbs include the ones qwen2.5:3b uses ("The excerpts do not provide
+# the instructor's office phone number" in a live run). Not "cover" or
+# "have": "The midterm does not cover chapter 4" is an answer.
+_ABSENT_VERBS = (
+    r"(?:find|see|mention|contain|include|say|hold|provide|specify|list|"
+    r"state|give|show)"
+)
 _NOT_FOUND = re.compile(
-    r"\b(?:could|can|did|do|does|would|should)\s+"
-    r"(?:not|n'?t)\s+"
-    r"(?:find|see|mention|contain|include|say|hold)\b|"
-    r"\bcannot\s+(?:find|see|mention|contain|include|say|hold)\b|"
-    r"\bnot\s+(?:mentioned|found|covered|stated|given)\b|"
+    # "do not", "don't" and "don’t" (the model writes either apostrophe).
+    r"\b(?:could|can|did|do|does|would|should)"
+    r"(?:\s+not|n['’]?t)\s+" + _ABSENT_VERBS + r"\b|"
+    r"\bcannot\s+" + _ABSENT_VERBS + r"\b|"
+    r"\bnot\s+(?:mentioned|found|covered|stated|given|provided|specified|"
+    r"listed|included|available)\b|"
     r"\bno\s+(?:information|mention|details?)\s+(?:about|on|for|of)\b",
     re.IGNORECASE,
 )
@@ -125,7 +142,7 @@ def admits_absent(answer: str) -> bool:
     its citations stay.
     """
 
-    first = re.split(r"[.!?]", answer or "", 1)[0]
+    first = re.split(r"[.!?]", answer or "", maxsplit=1)[0]
 
     return bool(_NOT_FOUND.search(first))
 
@@ -189,12 +206,20 @@ def answer_document_question(
     "I couldn't find that" is better than an invented answer. A model or
     store failure raises `UpstreamServiceError`, which the endpoint answers
     as a 503.
+
+    Finding the chunks and writing the answer share one time budget,
+    `timeout` (ASK_TIME_BUDGET_SECONDS by default), so the whole call ends
+    before the backend's 75 seconds.
     """
+
+    started = time.monotonic()
+    budget = timeout or config.ASK_TIME_BUDGET_SECONDS
 
     chunks = retrieve_relevant_chunks(
         student_id=student_id,
         query=question,
         document_ids=document_ids,
+        timeout=budget,
     )
 
     if not chunks:
@@ -218,13 +243,21 @@ def answer_document_question(
         f"Answer with only what the excerpts say."
     )
 
+    remaining = budget - (time.monotonic() - started)
+
+    # Too little time left for a real answer: a clear 503 now is better than
+    # one the backend has already given up on.
+    if remaining < config.CHAT_REPLY_MIN_SECONDS:
+        logger.warning("Document answer skipped: no time left after retrieval.")
+        raise OllamaUnavailableError()
+
     content = _ollama_chat(
         messages=[
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
         response_format=None,
-        timeout=timeout,
+        timeout=min(remaining, config.OLLAMA_TIMEOUT_SECONDS),
         options={"temperature": 0.1, "num_predict": ANSWER_MAX_TOKENS},
     )
 
@@ -243,10 +276,12 @@ def answer_document_question(
         len(answer),
     )
 
+    # The model's own "not found" sentence talks about "excerpts", the
+    # prompt's word: the student gets the same text as with no chunk at all.
     if admits_absent(answer):
         return AskResponse(
             status=INSUFFICIENT_EVIDENCE,
-            answer=answer,
+            answer=ABSTENTION,
             citations=[],
         )
 
@@ -265,19 +300,23 @@ class ModelDocumentProposal(BaseModel):
 
     `evidence` is a short quote from the document itself; the code keeps it
     only when those words are really there.
+
+    The lengths are part of the JSON schema Ollama follows while it writes,
+    so no field can run on: without them qwen2.5:3b once copied the whole
+    syllabus into `evidence` again and again until the call timed out.
     """
 
-    title: str
-    description: str | None = None
-    course: str | None = None
+    title: str = Field(max_length=200)
+    description: str | None = Field(default=None, max_length=500)
+    course: str | None = Field(default=None, max_length=100)
     category: (
         Literal["Assignment", "Exam", "Project", "Quiz", "Presentation", "Other"]
         | None
     ) = None
     priority: Literal["low", "medium", "high"] | None = None
-    deadline_words: str | None = None
-    time_words: str | None = None
-    evidence: str | None = None
+    deadline_words: str | None = Field(default=None, max_length=80)
+    time_words: str | None = Field(default=None, max_length=40)
+    evidence: str | None = Field(default=None, max_length=EVIDENCE_MAX)
 
 
 class ModelDocumentProposalResponse(BaseModel):
@@ -314,6 +353,59 @@ DOCUMENT_EXTRACT_SYSTEM = (
 
     "Return a JSON object with exactly one top-level field: proposals."
 )
+
+
+# A category from the title when the model leaves it out (qwen2.5:3b gave
+# none for any task of the sample syllabus). The first match wins, so a
+# "Final Project" stays a project: "final" alone is not an exam word.
+_TITLE_CATEGORIES = (
+    (re.compile(r"\b(?:exams?|examination|midterms?)\b", re.I), "Exam"),
+    (re.compile(r"\bquiz(?:zes)?\b", re.I), "Quiz"),
+    (re.compile(r"\bprojects?\b", re.I), "Project"),
+    (re.compile(r"\bpresentations?\b", re.I), "Presentation"),
+    (
+        re.compile(
+            r"\b(?:assignments?|homework|reports?|essays?|labs?|"
+            r"problem sets?|coursework)\b",
+            re.I,
+        ),
+        "Assignment",
+    ),
+)
+
+
+def _title_category(title: str) -> str | None:
+    for pattern, category in _TITLE_CATEGORIES:
+        if pattern.search(title):
+            return category
+    return None
+
+
+def _check_document_labels(proposal: dict, document_text: str) -> None:
+    """Priority, category and course checked against the document.
+
+    Like message extraction (Sprint 2), only the document's own words make
+    a task urgent; the model's guess is replaced. An exam title is always an
+    exam, a missing or "Other" category comes from the title ("Lab Reports"
+    came back as Other), and a course is kept only when the document really
+    names it.
+    """
+
+    title = proposal.get("title") or ""
+    by_title = _title_category(title)
+    category = proposal.get("category")
+
+    if by_title and (by_title == "Exam" or category in (None, "Other")):
+        proposal["category"] = by_title
+
+    proposal["priority"] = explicit_priority(
+        title, proposal.get("category"), document_text
+    )
+
+    course = proposal.get("course")
+    if isinstance(course, str) and course.strip():
+        if not appears_in(" ".join(course.split()), document_text):
+            proposal["course"] = None
 
 
 def _verified_evidence(raw, document_text: str) -> str | None:
@@ -375,6 +467,7 @@ def extract_tasks_from_document(
         ],
         response_format=ModelDocumentProposalResponse.model_json_schema(),
         timeout=DOCUMENT_EXTRACT_TIMEOUT_SECONDS,
+        options={"num_predict": DOCUMENT_EXTRACT_MAX_TOKENS},
     )
 
     return _parse_document_proposals(
@@ -444,6 +537,7 @@ def _parse_document_proposals(
         normalised["evidence"] = _verified_evidence(
             item.get("evidence"), document_text
         )
+        _check_document_labels(normalised, document_text)
 
         try:
             proposal = TaskProposal.model_validate(normalised)

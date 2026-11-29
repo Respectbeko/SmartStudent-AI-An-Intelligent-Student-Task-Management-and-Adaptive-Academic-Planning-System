@@ -7,6 +7,8 @@ exercised without a model. One test marked `ollama` runs the whole path
 against the real embedding model and the real fixture.
 """
 
+import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import config, main
-from app.agents import chat_reply, task_extraction
+from app.agents import chat_reply, task_extraction, workflow
 from app.errors import AI_UNAVAILABLE
 from app.rag import ingest_document, qa, retriever, store
 
@@ -63,7 +65,7 @@ def chroma(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
     store.reset_client()
 
-    def fake_embed_texts(texts):
+    def fake_embed_texts(texts, **_):
         return [VECTOR for _ in texts]
 
     # The pipeline and the retriever both take their embeddings from here.
@@ -146,7 +148,7 @@ def test_an_empty_document_list_searches_nothing(monkeypatch):
 
 
 def test_a_distant_chunk_is_not_evidence(monkeypatch):
-    monkeypatch.setattr(retriever, "embed_texts", lambda texts: [VECTOR])
+    monkeypatch.setattr(retriever, "embed_texts", lambda texts, **_: [VECTOR])
 
     hits = [
         {
@@ -188,7 +190,7 @@ def test_a_distant_chunk_is_not_evidence(monkeypatch):
 
 
 def test_a_hit_without_a_distance_is_not_evidence(monkeypatch):
-    monkeypatch.setattr(retriever, "embed_texts", lambda texts: [VECTOR])
+    monkeypatch.setattr(retriever, "embed_texts", lambda texts, **_: [VECTOR])
     monkeypatch.setattr(
         retriever,
         "query_document_chunks",
@@ -206,7 +208,7 @@ def test_a_hit_without_a_distance_is_not_evidence(monkeypatch):
 
 
 def test_the_configured_cut_off_is_used(monkeypatch):
-    monkeypatch.setattr(retriever, "embed_texts", lambda texts: [VECTOR])
+    monkeypatch.setattr(retriever, "embed_texts", lambda texts, **_: [VECTOR])
     monkeypatch.setattr(config, "RETRIEVAL_MAX_DISTANCE", 0.5)
 
     hits = [
@@ -261,7 +263,7 @@ def test_the_retriever_hands_the_documents_to_the_store(monkeypatch):
         captured.update(kwargs)
         return []
 
-    monkeypatch.setattr(retriever, "embed_texts", lambda texts: [VECTOR])
+    monkeypatch.setattr(retriever, "embed_texts", lambda texts, **_: [VECTOR])
     monkeypatch.setattr(retriever, "query_document_chunks", fake_query)
 
     retriever.retrieve_relevant_chunks(
@@ -494,8 +496,9 @@ def test_ask_requires_the_key(monkeypatch):
     assert response.status_code == 401
 
 
-def test_ask_rejects_a_student_mismatch(monkeypatch):
-    monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
+def test_ask_rejects_a_student_mismatch(chroma, monkeypatch):
+    # Fake embeddings and a temporary store: no Ollama, no real ./data/chroma.
+    _fake_ollama(monkeypatch, "The answer.")
 
     response = _ask(student_id=STUDENT_ID)
     other = {**HEADERS, "X-Student-ID": OTHER_STUDENT_ID}
@@ -950,3 +953,250 @@ def test_live_ask_and_extract_from_the_syllabus(chroma, monkeypatch):
 
     assert deleted.status_code == 204
     assert store.count_document_chunks(STUDENT_ID, DOCUMENT_ID) == 0
+
+
+# --- time limits: ask and chat end before the backend's 75 seconds ----------
+
+
+def _chunk():
+    return retriever.RetrievedChunk(
+        chunk_id=f"{STUDENT_ID}:{DOCUMENT_ID}:0",
+        document_id=DOCUMENT_ID,
+        filename="syllabus.pdf",
+        page=1,
+        location="page 1",
+        text="Midterm Exam: 30% of the final grade.",
+        distance=0.1,
+    )
+
+
+def test_a_query_embedding_waits_at_most_its_own_limit(monkeypatch):
+    timeouts = []
+
+    def fake_embed(texts, timeout=None):
+        timeouts.append(timeout)
+        return [VECTOR]
+
+    monkeypatch.setattr(retriever, "embed_texts", fake_embed)
+    monkeypatch.setattr(retriever, "query_document_chunks", lambda **_: [])
+
+    retriever.retrieve_relevant_chunks(STUDENT_ID, "question")
+    retriever.retrieve_relevant_chunks(STUDENT_ID, "question", timeout=65.0)
+    retriever.retrieve_relevant_chunks(STUDENT_ID, "question", timeout=5.0)
+    # Never zero: the client would read it as "use the default".
+    retriever.retrieve_relevant_chunks(STUDENT_ID, "question", timeout=0.0)
+
+    limit = config.QUERY_EMBEDDING_TIMEOUT_SECONDS
+    assert timeouts == [limit, limit, 5.0, 1.0]
+    assert limit < config.EMBEDDING_TIMEOUT_SECONDS
+
+
+def test_ask_shares_one_budget_between_search_and_answer(monkeypatch):
+    monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
+    searched = {}
+
+    def fake_retrieve(**kwargs):
+        searched.update(kwargs)
+        return [_chunk()]
+
+    monkeypatch.setattr(qa, "retrieve_relevant_chunks", fake_retrieve)
+    captured = _fake_ollama(monkeypatch, "The midterm exam is 30% of the grade.")
+
+    response = _ask(document_ids=[DOCUMENT_ID])
+
+    assert response.status_code == 200
+    assert searched["timeout"] == config.ASK_TIME_BUDGET_SECONDS
+    assert captured["timeout"] <= config.OLLAMA_TIMEOUT_SECONDS
+    assert captured["timeout"] <= config.ASK_TIME_BUDGET_SECONDS
+    assert config.ASK_TIME_BUDGET_SECONDS < 75
+
+
+def test_ask_is_a_503_when_the_search_used_up_the_budget(monkeypatch):
+    monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
+    monkeypatch.setattr(config, "ASK_TIME_BUDGET_SECONDS", 0.6)
+    monkeypatch.setattr(config, "CHAT_REPLY_MIN_SECONDS", 0.5)
+
+    def slow_retrieve(**kwargs):
+        time.sleep(0.2)
+        return [_chunk()]
+
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError("no model call without time for it")
+
+    monkeypatch.setattr(qa, "retrieve_relevant_chunks", slow_retrieve)
+    monkeypatch.setattr(task_extraction, "Client", unexpected_client)
+
+    response = _ask(document_ids=[DOCUMENT_ID])
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": AI_UNAVAILABLE}
+
+
+def test_chat_search_comes_out_of_the_chat_budget(chroma, monkeypatch):
+    searched = {}
+
+    def fake_retrieve(**kwargs):
+        searched.update(kwargs)
+        return [_chunk()]
+
+    monkeypatch.setattr(workflow, "retrieve_relevant_chunks", fake_retrieve)
+
+    response, captured = _chat(chroma, monkeypatch, document_ids=[DOCUMENT_ID])
+
+    assert response.status_code == 200
+    # The search leaves at least the reply's minimum for the reply.
+    assert searched["timeout"] <= (
+        config.CHAT_TIME_BUDGET_SECONDS - config.CHAT_REPLY_MIN_SECONDS
+    )
+    assert captured["timeout"] <= config.OLLAMA_TIMEOUT_SECONDS
+
+
+def test_chat_skips_the_reply_when_the_search_used_up_the_budget(
+    chroma, monkeypatch
+):
+    monkeypatch.setattr(config, "CHAT_TIME_BUDGET_SECONDS", 0.6)
+    monkeypatch.setattr(config, "CHAT_REPLY_MIN_SECONDS", 0.5)
+
+    def slow_retrieve(**kwargs):
+        time.sleep(0.2)
+        return [_chunk()]
+
+    monkeypatch.setattr(workflow, "retrieve_relevant_chunks", slow_retrieve)
+
+    response, captured = _chat(chroma, monkeypatch, document_ids=[DOCUMENT_ID])
+
+    assert response.status_code == 200
+    assert response.json()["content"] == workflow.NO_TIME_FOR_REPLY
+    assert response.json()["citations"] == []
+    assert not captured
+
+
+# --- "not found" answers from the live model --------------------------------
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Seen with qwen2.5:3b on the sample syllabus (2026-11-29).
+        "The excerpts do not provide the instructor's office phone number.",
+        "The documents don't specify a room for the exam.",
+        "I couldn’t find the exam room in your documents.",
+        "The syllabus does not list the office hours.",
+        "This information is not provided in the excerpts.",
+        "The excerpts don't give a date for the final exam.",
+    ],
+)
+def test_more_ways_of_saying_not_found(answer):
+    assert qa.admits_absent(answer)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The midterm exam does not cover chapters 4 to 7.",
+        "The course does not have a lab exam; lab reports are 10%.",
+        "The midterm exam is 30% of the final grade.",
+    ],
+)
+def test_an_answer_about_what_is_not_there_is_still_an_answer(answer):
+    assert not qa.admits_absent(answer)
+
+
+def test_ask_shows_the_app_text_when_the_model_finds_nothing(chroma, monkeypatch):
+    _ingest(SYLLABUS.read_bytes(), PDF)
+    _fake_ollama(
+        monkeypatch,
+        "The excerpts do not provide the instructor's office phone number.",
+    )
+
+    response = _ask(
+        question="What is the instructor's office phone number?",
+        document_ids=[DOCUMENT_ID],
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "insufficient_evidence"
+    assert body["citations"] == []
+    # Not the model's "excerpts" sentence: the prompt's word stays inside.
+    assert body["answer"] == qa.ABSTENTION
+
+
+# --- document task labels: checked in code, as for messages -----------------
+
+
+def _extract_document(monkeypatch, proposals):
+    _ingest(SYLLABUS.read_bytes(), PDF)
+    captured = _fake_ollama(monkeypatch, json.dumps({"proposals": proposals}))
+
+    response = TestClient(main.app).post(
+        "/internal/v1/extract-tasks",
+        headers=HEADERS,
+        json={
+            "student_id": STUDENT_ID,
+            "document_id": DOCUMENT_ID,
+            "timezone": ZONE,
+            "current_time_utc": TIME,
+        },
+    )
+
+    assert response.status_code == 200
+    return {p["title"]: p for p in response.json()["proposals"]}, captured
+
+
+def test_document_labels_follow_the_document_not_the_model(chroma, monkeypatch):
+    # What qwen2.5:3b answered for the sample syllabus on 2026-11-29.
+    by_title, _ = _extract_document(
+        monkeypatch,
+        [
+            {"title": "Midterm Exam", "priority": "high",
+             "deadline_words": "week 7", "time_words": "14:00"},
+            {"title": "Final Exam", "priority": "high", "category": "Project"},
+            {"title": "Programming Project", "priority": "medium"},
+            {"title": "Lab Reports", "category": "Other"},
+            {"title": "Final Project", "course": "Advanced Robotics"},
+            {"title": "Reading", "course": "COMPUTER NETWORKS (CS 301)"},
+        ],
+    )
+
+    # Nothing in the syllabus says urgent: the model's "high" is dropped.
+    assert {p["priority"] for p in by_title.values()} == {"medium"}
+
+    assert by_title["Midterm Exam"]["category"] == "Exam"
+    assert by_title["Final Exam"]["category"] == "Exam"
+    assert by_title["Programming Project"]["category"] == "Project"
+    assert by_title["Lab Reports"]["category"] == "Assignment"
+    # "final" alone is not an exam word.
+    assert by_title["Final Project"]["category"] == "Project"
+
+    # A course the document doesn't name is dropped; one it names stays.
+    assert by_title["Final Project"]["course"] is None
+    assert by_title["Reading"]["course"] == "COMPUTER NETWORKS (CS 301)"
+
+    # "14:00" is not in the document, and "week 7" is not a date.
+    assert by_title["Midterm Exam"]["due_at"] is None
+    assert by_title["Midterm Exam"]["due_date"] is None
+
+
+def test_the_documents_own_urgency_words_still_count():
+    proposal = {"title": "Lab Reports", "category": None, "priority": "low"}
+
+    qa._check_document_labels(
+        proposal, "Lab Reports are urgent and due every Friday."
+    )
+
+    assert proposal["priority"] == "high"
+    assert proposal["category"] == "Assignment"
+
+
+def test_document_extraction_is_bounded(chroma, monkeypatch):
+    """A run-on quote once kept qwen2.5:3b writing until the 300 s timeout."""
+
+    _, captured = _extract_document(monkeypatch, [])
+
+    assert captured["options"]["num_predict"] == qa.DOCUMENT_EXTRACT_MAX_TOKENS
+    item = captured["format"]["$defs"]["ModelDocumentProposal"]["properties"]
+    assert {"maxLength": qa.EVIDENCE_MAX, "type": "string"} in (
+        item["evidence"]["anyOf"]
+    )
+    assert item["title"]["maxLength"] == 200
