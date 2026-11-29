@@ -297,7 +297,11 @@ class ReplyAgent:
         self._generate = generate
 
     async def _ground_in_documents(self, state: ChatWorkflowState) -> None:
-        """The chunks of the named documents that the message is about."""
+        """The chunks of the named documents that the message is about.
+
+        Embedding the message comes out of the chat's time budget, and
+        leaves at least CHAT_REPLY_MIN_SECONDS for the reply itself.
+        """
 
         if state.document_chunks:
             return
@@ -307,6 +311,7 @@ class ReplyAgent:
             student_id=state.student_id,
             query=state.request.message,
             document_ids=state.request.document_ids,
+            timeout=state.remaining() - config.CHAT_REPLY_MIN_SECONDS,
         )
 
     def _arguments(
@@ -363,6 +368,13 @@ class ReplyAgent:
 
         if request.document_ids:
             await self._ground_in_documents(state)
+            # The search took part of the budget.
+            remaining = state.remaining()
+
+            if remaining < config.CHAT_REPLY_MIN_SECONDS:
+                state.reply = NO_TIME_FOR_REPLY
+                state.record(self.name, "reply", "no time left", since)
+                return
 
         state.reply = await run_in_threadpool(
             self._generate,

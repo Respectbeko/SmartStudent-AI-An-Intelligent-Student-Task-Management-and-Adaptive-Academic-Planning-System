@@ -28,11 +28,14 @@ def retrieve_relevant_chunks(
     query: str,
     document_ids: list[str] | None = None,
     top_k: int | None = None,
+    timeout: float | None = None,
 ) -> list[RetrievedChunk]:
     """The chunks that answer `query`, closest first.
 
     An empty list of `document_ids` means the student's documents are not in
-    play, so nothing is searched and nothing is answered from.
+    play, so nothing is searched and nothing is answered from. Embedding the
+    query waits at most `timeout`, never longer than
+    QUERY_EMBEDDING_TIMEOUT_SECONDS.
     """
 
     if not query or not query.strip():
@@ -44,7 +47,13 @@ def retrieve_relevant_chunks(
 
     limit = top_k if top_k is not None else config.RETRIEVAL_TOP_K
 
-    vectors = embed_texts([query.strip()])
+    limit_seconds = config.QUERY_EMBEDDING_TIMEOUT_SECONDS
+
+    if timeout is not None:
+        # At least a second: a zero timeout would mean "use the default".
+        limit_seconds = max(1.0, min(limit_seconds, timeout))
+
+    vectors = embed_texts([query.strip()], timeout=limit_seconds)
 
     if not vectors:
         return []
