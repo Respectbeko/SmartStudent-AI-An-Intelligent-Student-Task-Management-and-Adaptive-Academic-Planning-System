@@ -40,6 +40,9 @@ __pycache__/
 .coverage
 htmlcov/
 
+# ---- AI service data (ChromaDB document chunks, Sprint 4) ----
+ai-service/data/
+
 # ---- OS ----
 .DS_Store
 Thumbs.db
