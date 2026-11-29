@@ -23,6 +23,7 @@ AI proposes, the student decides. A study plan is made and saved by the
 backend's planner, when the student creates one in the app's Plan tab.
 """
 
+import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -41,6 +42,8 @@ from app.agents.chat_orchestrator import (
     format_task_list,
 )
 from app.errors import OllamaUnavailableError
+from app.rag import qa
+from app.rag.retriever import RetrievedChunk, retrieve_relevant_chunks
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.plan_advice import (
     FreeTimeSlotInput,
@@ -48,6 +51,7 @@ from app.schemas.plan_advice import (
     PlanAdviceResponse,
     PlanTaskInput,
 )
+from app.schemas.documents import Citation
 from app.schemas.proposal import ProposalResponse
 
 
@@ -121,6 +125,9 @@ class ChatWorkflowState:
     free_times: list[FreeTimeSlotInput] = field(default_factory=list)
     advice: PlanAdviceResponse | None = None
     reply: str | None = None
+    # Reply Agent → citations: what the answer rests on (Sprint 4).
+    citations: list[Citation] = field(default_factory=list)
+    document_chunks: list[RetrievedChunk] = field(default_factory=list)
     steps: list[WorkflowStep] = field(default_factory=list)
 
     def remaining(self) -> float:
@@ -278,12 +285,76 @@ class PlanningAgent:
 
 
 class ReplyAgent:
-    """The model's own answer to a question or small talk."""
+    """The model's own answer to a question or small talk.
+
+    With documents in play the answer is grounded in the chunks that match
+    the message, and the citations are those chunks.
+    """
 
     name = "reply_agent"
 
     def __init__(self, generate: GenerateReply):
         self._generate = generate
+
+    async def _ground_in_documents(self, state: ChatWorkflowState) -> None:
+        """The chunks of the named documents that the message is about.
+
+        Embedding the message comes out of the chat's time budget, and
+        leaves at least CHAT_REPLY_MIN_SECONDS for the reply itself.
+        """
+
+        if state.document_chunks:
+            return
+
+        state.document_chunks = await run_in_threadpool(
+            retrieve_relevant_chunks,
+            student_id=state.student_id,
+            query=state.request.message,
+            document_ids=state.request.document_ids,
+            timeout=state.remaining() - config.CHAT_REPLY_MIN_SECONDS,
+        )
+
+    def _arguments(
+        self, state: ChatWorkflowState, timeout: float
+    ) -> dict:
+        """The call the reply generator takes, with the chunks if it wants
+        them: every generator can still be a five-argument double."""
+
+        request = state.request
+        arguments = {
+            "message": request.message,
+            "history": request.history,
+            "timezone_name": request.timezone,
+            "current_time_utc": request.current_time_utc,
+            "timeout": timeout,
+        }
+
+        if state.document_chunks and self._accepts_chunks():
+            arguments["document_chunks"] = state.document_chunks
+
+        return arguments
+
+    def _accepts_chunks(self) -> bool:
+        """Whether the reply generator takes the chunks.
+
+        A named parameter or a `**kwargs` takes them; a five-argument double
+        keeps working unchanged, so nothing that isn't document-aware is
+        ever called with an argument it doesn't expect.
+        """
+
+        try:
+            parameters = inspect.signature(self._generate).parameters
+        except (TypeError, ValueError):
+            return False
+
+        if not parameters:
+            return False
+
+        return any(
+            name == "document_chunks"
+            or parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for name, parameter in parameters.items()
+        )
 
     async def reply(self, state: ChatWorkflowState) -> None:
         since = time.monotonic()
@@ -295,15 +366,34 @@ class ReplyAgent:
             state.record(self.name, "reply", "no time left", since)
             return
 
+        if request.document_ids:
+            await self._ground_in_documents(state)
+            # The search took part of the budget.
+            remaining = state.remaining()
+
+            if remaining < config.CHAT_REPLY_MIN_SECONDS:
+                state.reply = NO_TIME_FOR_REPLY
+                state.record(self.name, "reply", "no time left", since)
+                return
+
         state.reply = await run_in_threadpool(
             self._generate,
-            message=request.message,
-            history=request.history,
-            timezone_name=request.timezone,
-            current_time_utc=request.current_time_utc,
-            timeout=min(remaining, config.OLLAMA_TIMEOUT_SECONDS),
+            **self._arguments(state, min(remaining, config.OLLAMA_TIMEOUT_SECONDS)),
         )
-        state.record(self.name, "reply", "ok", since)
+
+        # Citations are the chunks the answer rests on; an answer that says
+        # the documents don't hold the answer rests on nothing.
+        if state.document_chunks and not qa.admits_absent(state.reply):
+            state.citations = qa.citations_from_chunks(state.document_chunks)
+
+        state.record(
+            self.name,
+            "reply",
+            f"grounded in {len(state.document_chunks)} chunk(s)"
+            if state.document_chunks
+            else "ok",
+            since,
+        )
 
 
 def _local_today(current_time_utc: str, zone: ZoneInfo) -> date:
@@ -457,6 +547,17 @@ async def run_chat_workflow(
         # "Explain how to write a lab report", which looked like a task).
         await reply_agent.reply(state)
         content_parts.append(state.reply or NO_TIME_FOR_REPLY)
+    elif (
+        request.document_ids
+        and not state.extraction.proposals
+        and not intents.plan_study
+    ):
+        # Documents are in play and the message is not a new task or a plan:
+        # "What tasks are in this syllabus?" is answered from them, after
+        # whatever the other agents had to say.
+        await reply_agent.reply(state)
+        if state.reply and state.reply != NO_TIME_FOR_REPLY:
+            content_parts.append(state.reply)
 
     logger.info(
         "Chat workflow: %s",
@@ -470,5 +571,6 @@ async def run_chat_workflow(
     return ChatResponse(
         content="\n\n".join(content_parts),
         proposals=state.extraction.proposals,
+        citations=state.citations,
         warnings=state.extraction.warnings,
     )

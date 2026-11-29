@@ -27,8 +27,9 @@ from app.agents.workflow import (
 from app.errors import UpstreamServiceError
 from app.rag import delete_document, extractors, ingest_document
 from app.rag.extractors import DocumentParseError
+from app.rag.qa import answer_document_question, extract_tasks_from_document
 from app.schemas.chat import ChatRequest, ChatResponse
-from app.schemas.documents import IngestDocumentResponse
+from app.schemas.documents import AskRequest, AskResponse, IngestDocumentResponse
 from app.schemas.extraction import ExtractTasksRequest, ExtractTasksResponse
 from app.schemas.plan_advice import PlanAdviceRequest, PlanAdviceResponse
 from app.security import InternalCaller, require_internal_caller
@@ -125,23 +126,78 @@ async def chat(
     "/internal/v1/extract-tasks",
     response_model=ExtractTasksResponse,
 )
-def extract_tasks_endpoint(
+async def extract_tasks_endpoint(
     request: ExtractTasksRequest,
     caller: Annotated[InternalCaller, Depends(require_internal_caller)],
 ) -> ExtractTasksResponse:
-    """Extract academic task proposals from a backend request."""
+    """Extract academic task proposals from a message or a document.
+
+    With a `document_id` the proposals are read out of the student's stored
+    chunks (contract decision 9); otherwise out of the message. Either way
+    they are only proposals: nothing is saved here.
+    """
 
     caller.verify_student(request.student_id)
 
-    result = extract_task_proposals(
-        student_text=request.message,
-        timezone_name=request.timezone,
-        current_time_utc=request.current_time_utc,
-    )
+    if request.document_id and request.document_id.strip():
+        document_id = _document_id(request.document_id)
+
+        result = await run_in_threadpool(
+            extract_tasks_from_document,
+            student_id=caller.student_id,
+            document_id=document_id,
+            timezone_name=request.timezone,
+            current_time_utc=request.current_time_utc,
+            message=request.message,
+        )
+    else:
+        result = await run_in_threadpool(
+            extract_task_proposals,
+            student_text=request.message,
+            timezone_name=request.timezone,
+            current_time_utc=request.current_time_utc,
+        )
 
     return ExtractTasksResponse(
         proposals=result.proposals,
         warnings=result.warnings,
+    )
+
+
+@app.post(
+    "/internal/v1/ask",
+    response_model=AskResponse,
+)
+async def ask_endpoint(
+    request: AskRequest,
+    caller: Annotated[InternalCaller, Depends(require_internal_caller)],
+) -> AskResponse:
+    """Answer a question from the student's documents (Sprint 4).
+
+    Identity comes from the authenticated header, never from the body. With
+    no matching chunk the model is not called: the answer says the
+    documents don't hold it.
+    """
+
+    caller.verify_student(request.student_id)
+
+    # Every named document must be an id the backend could have sent; an
+    # unknown one is a 422 rather than a silently narrower search.
+    document_ids = None
+
+    if request.document_ids is not None:
+        document_ids = [
+            _document_id(document_id)
+            for document_id in request.document_ids
+        ]
+
+    return await run_in_threadpool(
+        answer_document_question,
+        student_id=caller.student_id,
+        question=request.question,
+        document_ids=document_ids,
+        timezone_name=request.timezone,
+        current_time_utc=request.current_time_utc,
     )
 
 

@@ -156,3 +156,136 @@ def count_document_chunks(student_id: str, document_id: str) -> int:
         raise UpstreamServiceError() from error
 
     return len(found.get("ids", []))
+
+
+def _where_documents(student_id: str, document_ids: list[str] | None) -> dict:
+    """The tenant filter for a search: one student, and only named documents.
+
+    `document_ids` of `None` means every document of the student, an empty
+    list means none at all (handled by the caller), and a list of ids is
+    restricted to those documents.
+    """
+
+    if document_ids is None:
+        return {"student_id": student_id}
+
+    return {
+        "$and": [
+            {"student_id": student_id},
+            {"document_id": {"$in": list(document_ids)}},
+        ]
+    }
+
+
+def query_document_chunks(
+    student_id: str,
+    query_embedding: list[float],
+    document_ids: list[str] | None = None,
+    top_k: int = 6,
+) -> list[dict]:
+    """The chunks nearest a question, closest first.
+
+    The filter always carries the student, so a search never reaches another
+    student's documents. An empty `document_ids` list is a search for
+    nothing, answered without touching ChromaDB.
+    """
+
+    if document_ids is not None and not document_ids:
+        return []
+
+    try:
+        found = _collection().query(
+            query_embeddings=[query_embedding],
+            n_results=max(top_k, 1),
+            where=_where_documents(student_id, document_ids),
+            include=["documents", "metadatas", "distances"],
+        )
+    except UpstreamServiceError:
+        raise
+    except Exception as error:
+        logger.warning(
+            "ChromaDB search failed (%s).",
+            type(error).__name__,
+        )
+        raise UpstreamServiceError() from error
+
+    ids = (found.get("ids") or [[]])[0]
+    documents = (found.get("documents") or [[]])[0]
+    metadatas = (found.get("metadatas") or [[]])[0]
+    distances = (found.get("distances") or [[]])[0]
+
+    hits = []
+
+    for index, chunk_id in enumerate(ids):
+        metadata = metadatas[index] if index < len(metadatas) else {}
+        distance = distances[index] if index < len(distances) else None
+
+        if not isinstance(metadata, dict):
+            continue
+
+        hits.append(
+            {
+                "chunk_id": chunk_id,
+                "text": documents[index] if index < len(documents) else "",
+                "metadata": metadata,
+                "distance": distance,
+            }
+        )
+
+    return hits
+
+
+def get_document_chunks(
+    student_id: str,
+    document_id: str,
+    limit: int = 30,
+) -> list[ChunkRecord]:
+    """Every stored chunk of one document, in document order.
+
+    Used for extracting tasks from a document, where the order the text was
+    read in matters. Chunk ids end in a six-digit counter, so sorting by id
+    restores that order.
+    """
+
+    try:
+        found = _collection().get(
+            where=_where(student_id, document_id),
+            limit=max(limit, 1),
+            include=["documents", "metadatas"],
+        )
+    except UpstreamServiceError:
+        raise
+    except Exception as error:
+        logger.warning(
+            "ChromaDB read failed (%s).",
+            type(error).__name__,
+        )
+        raise UpstreamServiceError() from error
+
+    chunks = [
+        _record(chunk_id, found["documents"][index], metadata)
+        for index, (chunk_id, metadata) in enumerate(
+            zip(found.get("ids") or [], found.get("metadatas") or [])
+        )
+        if isinstance(metadata, dict)
+    ]
+
+    return sorted(chunks, key=lambda chunk: chunk.chunk_id)
+
+
+def _record(chunk_id: str, text: str, metadata: dict) -> ChunkRecord:
+    """A stored chunk as the dataclass the chunker wrote."""
+
+    page = metadata.get("page")
+
+    return ChunkRecord(
+        chunk_id=chunk_id,
+        student_id=metadata.get("student_id", ""),
+        document_id=metadata.get("document_id", ""),
+        filename=metadata.get("filename", ""),
+        page=int(page) if isinstance(page, int) and not isinstance(page, bool) else None,
+        location=metadata.get("location", ""),
+        content_type=metadata.get("content_type", "text"),
+        heading=metadata.get("heading") or None,
+        text=text or "",
+    )

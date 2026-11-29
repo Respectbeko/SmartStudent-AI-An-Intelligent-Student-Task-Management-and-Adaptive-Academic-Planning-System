@@ -165,7 +165,7 @@ def chroma(monkeypatch, tmp_path):
 def embedded(monkeypatch, chroma):
     """One deterministic vector per chunk, so no Ollama is needed."""
 
-    def fake_embed_texts(texts):
+    def fake_embed_texts(texts, **_):
         return [VECTOR for _ in texts]
 
     monkeypatch.setattr(
@@ -649,6 +649,23 @@ def test_batches_go_to_the_embedding_model_with_its_timeout(monkeypatch):
     ]
     assert all(call["model"] == config.EMBEDDING_MODEL for call in model_calls)
     assert captured[0]["timeout"] == config.EMBEDDING_TIMEOUT_SECONDS
+
+
+def test_a_caller_can_give_a_shorter_timeout(monkeypatch):
+    timeouts = []
+
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            timeouts.append(timeout)
+
+        def embed(self, **kwargs):
+            return SimpleNamespace(embeddings=[[0.5, 0.5]])
+
+    monkeypatch.setattr(embeddings, "Client", FakeClient)
+
+    embed_texts(["question"], timeout=7.5)
+
+    assert timeouts == [7.5]
 
 
 def test_no_texts_means_no_model_call(monkeypatch):

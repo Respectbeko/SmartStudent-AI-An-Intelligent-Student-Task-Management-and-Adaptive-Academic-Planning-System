@@ -34,6 +34,23 @@ class ExtractedDocument:
 
 
 @dataclass(frozen=True)
+class RetrievedChunk:
+    """One chunk that came back from a search, with its citation fields.
+
+    `distance` is how far the chunk is from the question (cosine: 0 is the
+    same), so the caller can drop the ones that are merely related.
+    """
+
+    chunk_id: str
+    document_id: str
+    filename: str
+    page: int | None
+    location: str
+    text: str
+    distance: float | None = None
+
+
+@dataclass(frozen=True)
 class ChunkRecord:
     """One stored chunk: the searchable text plus its citation fields.
 
