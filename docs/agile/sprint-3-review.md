@@ -1,6 +1,6 @@
 # Sprint 3 review: multi-agent study planning
 
-**Status: draft.** The demo hasn't been held yet (see "Demo session" below).
+**Status: done.** The team held the demo on 2026-11-29, together with the Sprint 4 demo (see "Demo session" below).
 
 **Sprint goal:** use cooperating agents and MCP tools to generate a basic study plan.
 **Planned deliverable:** a working study-planning workflow using multiple agents and MCP tools.
@@ -73,9 +73,9 @@ Run it on one laptop with the Android emulator. It takes about 15 minutes.
 
 | | |
 |---|---|
-| Date | |
-| Attendees | |
-| AI service used | |
-| Shown | |
-| Feedback | |
-| New backlog items | |
+| Date | 2026-11-29, online on Microsoft Teams (screen share), together with the Sprint 4 demo |
+| Attendees | Person S, Person J, Person Z |
+| AI service used | real: `main` at `2b20d87`, Ollama with `qwen2.5:3b` and `nomic-embed-text` |
+| Shown | All 9 steps of the demo script, on the Android emulator against the real backend and AI service on Person S's laptop. |
+| Feedback | None |
+| New backlog items | None |
