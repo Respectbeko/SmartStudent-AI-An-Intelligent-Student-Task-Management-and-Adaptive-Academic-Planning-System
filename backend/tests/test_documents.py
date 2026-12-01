@@ -762,6 +762,41 @@ def test_a_document_deleted_while_the_ai_reads_it_is_deleted_there_again(
     assert rows(engine, PendingDocumentDeletion) == []
 
 
+@pytest.mark.parametrize(
+    ("answer", "content", "kind"),
+    [
+        ((503, {"detail": "down"}), None, PDF),
+        ((422, {"error_message": "The scan has no readable text."}), None, PDF),
+        ((200, {"page_count": MAX_PAGES + 1, "warnings": []}), "docx", DOCX),
+    ],
+)
+def test_a_file_deleted_while_the_ai_reads_it_goes_also_when_the_ai_fails(
+    api: TestClient,
+    ada: dict[str, str],
+    engine: Engine,
+    fake_ai: FakeAIService,
+    settings: Settings,
+    answer: tuple[int, dict[str, Any]],
+    content: str | None,
+    kind: str,
+) -> None:
+    # The row is deleted, but the file stays: on Windows it can't be removed
+    # while it's being sent, so the processor must remove it when it's done.
+    def deleted_meanwhile() -> None:
+        if fake_ai.requests[-1].method == "POST":
+            with Session(engine) as session:
+                for document in session.scalars(select(Document)):
+                    session.delete(document)
+                session.commit()
+
+    fake_ai.routes[("POST", AI_DOCS)] = answer
+    fake_ai.on_request = deleted_meanwhile
+    uploaded(api, ada, content=docx_bytes() if content == "docx" else None, kind=kind)
+
+    assert rows(engine, Document) == []
+    assert stored_files(settings) == []
+
+
 def test_tasks_from_a_deleted_document_stay(
     api: TestClient, ada: dict[str, str], fake_ai: FakeAIService
 ) -> None:

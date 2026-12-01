@@ -300,13 +300,17 @@ class DocumentProcessor:
                 logger.exception("processing document %s failed", document_id)
                 self._fail(document_id, PROCESSING_FAILED)
 
-    def _fail(self, document_id: uuid.UUID, message: str) -> None:
+    def _fail(self, document_id: uuid.UUID, message: str, path: Path | None = None) -> None:
+        """Marks the document failed. If it was deleted meanwhile, removes its
+        file at `path`, which the delete may not have managed (see `remove_file`)."""
         with self._open_session() as session:
             document = session.get(Document, document_id)
             if document is not None and document.status is DocumentStatus.PROCESSING:
                 document.status = DocumentStatus.FAILED
                 document.error_message = message
                 session.commit()
+        if document is None and path is not None:
+            remove_file(path)
 
     def _process(self, document_id: uuid.UUID) -> None:
         settings = self._settings
@@ -356,21 +360,21 @@ class DocumentProcessor:
                 path=path,
             )
         except DocumentRejected as error:
-            self._fail(document_id, str(error))
+            self._fail(document_id, str(error), path)
             return
         except FileNotFoundError:
             self._fail(document_id, PROCESSING_FAILED)
             return
         except AIServiceError:
             # A timeout can leave some chunks behind on the AI service.
-            self._fail_after_ingest(document_id, student_id, PROCESSING_FAILED, ai, clock)
+            self._fail_after_ingest(document_id, student_id, PROCESSING_FAILED, ai, clock, path)
             return
 
         if content_type == DOCX:
             page_count = ingested.page_count
             if page_count is not None and page_count > settings.MAX_DOCUMENT_PAGES:
                 message = too_many_pages(page_count, settings.MAX_DOCUMENT_PAGES)
-                self._fail_after_ingest(document_id, student_id, message, ai, clock)
+                self._fail_after_ingest(document_id, student_id, message, ai, clock, path)
                 return
 
         with self._open_session() as session:
@@ -397,11 +401,11 @@ class DocumentProcessor:
             self._forget_chunks(document_id, student_id, ai, clock)
 
     def _fail_after_ingest(
-        self, document_id: uuid.UUID, student_id: uuid.UUID, message: str, ai: AIClient, clock: Clock
+        self, document_id: uuid.UUID, student_id: uuid.UUID, message: str, ai: AIClient, clock: Clock, path: Path
     ) -> None:
         """Fails a document the AI service may already hold chunks of, and has
         them deleted, since a failed document is never processed again."""
-        self._fail(document_id, message)
+        self._fail(document_id, message, path)
         self._forget_chunks(document_id, student_id, ai, clock)
 
     def _forget_chunks(self, document_id: uuid.UUID, student_id: uuid.UUID, ai: AIClient, clock: Clock) -> None:
