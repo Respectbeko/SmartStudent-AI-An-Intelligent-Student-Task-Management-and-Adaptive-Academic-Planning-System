@@ -433,3 +433,196 @@ def test_answer_that_is_not_an_object_gives_one_warning(monkeypatch):
 
     assert result.proposals == []
     assert result.warnings == [task_extraction.UNREADABLE_RESPONSE_WARNING]
+
+
+# --- follow-ups that point at one earlier task -----------------------------
+
+
+HISTORY_TEXT = (
+    "I have a Linear Algebra midterm and an Operating Systems presentation."
+)
+
+FOLLOW_UP_TEXT = (
+    "The second one is due next Monday at 10:30 and it's very important."
+)
+
+# What the model answers when it re-lists both tasks from the earlier turn
+# instead of only the one the follow-up points at.
+ORDINAL_BOTH_TASKS = {
+    "proposals": [
+        {
+            "title": "Linear Algebra Midterm",
+            "category": "Exam",
+            "deadline_words": None,
+            "time_words": None,
+        },
+        {
+            "title": "Operating Systems Presentation",
+            "category": "Presentation",
+            "deadline_words": "next Monday",
+            "time_words": "10:30",
+        },
+    ],
+    "warnings": [],
+}
+
+
+def test_ordinal_followup_keeps_only_the_referenced_task(monkeypatch):
+    _fake_ollama(monkeypatch, ORDINAL_BOTH_TASKS)
+
+    result = task_extraction.extract_task_proposals(
+        student_text=FOLLOW_UP_TEXT,
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    # The follow-up names one task, so only that one is proposed.
+    assert [p.title for p in result.proposals] == [
+        "Operating Systems Presentation"
+    ]
+
+    proposal = result.proposals[0]
+
+    # The message's own words set the priority, not the model's.
+    assert proposal.priority == "high"
+    # "next Monday at 10:30" in the student's time zone, as a real instant.
+    assert proposal.due_at == "2026-11-30T10:30:00+03:00"
+    assert proposal.due_date is None
+    assert proposal.due_date_only is False
+    assert result.warnings == []
+
+
+def test_ordinal_followup_low_priority(monkeypatch):
+    _fake_ollama(monkeypatch, ORDINAL_BOTH_TASKS)
+
+    result = task_extraction.extract_task_proposals(
+        student_text="The second one is not urgent.",
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    (proposal,) = result.proposals
+
+    assert proposal.title == "Operating Systems Presentation"
+    assert proposal.priority == "low"
+    assert (proposal.due_date, proposal.due_at) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("It is not urgent", "low"),
+        ("That one is very important", "high"),
+        ("It's low priority", "low"),
+        ("This one is critical", "high"),
+    ],
+)
+def test_referential_priority_without_a_task_noun(message, expected):
+    assert task_extraction.explicit_priority(
+        "Operating Systems Presentation", "Presentation", message
+    ) == expected
+
+
+def test_a_referential_message_with_a_task_noun_keeps_the_old_behaviour():
+    """A message that names a task itself is read clause by clause, so the
+    follow-up shortcut must not fire."""
+
+    # "exam" is a task noun, so "it is urgent" is a clause of its own and
+    # the ordinary matching still decides.
+    assert task_extraction.explicit_priority(
+        "Physics Exam", "Exam", "My physics exam is tomorrow, and it is urgent"
+    ) == "high"
+    assert task_extraction.explicit_priority(
+        "Physics Exam", "Exam", "I have a physics exam and it is urgent"
+    ) == "high"
+
+
+def test_undated_multiple_tasks_are_both_extracted(monkeypatch):
+    """A listed task needs no deadline to be one: both are extracted."""
+
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            pass
+
+        def chat(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "proposals": [
+                                {
+                                    "title": "Linear Algebra Midterm",
+                                    "category": "Exam",
+                                },
+                                {
+                                    "title": "Operating Systems Presentation",
+                                    "category": "Presentation",
+                                },
+                            ],
+                            "warnings": [],
+                        }
+                    )
+                )
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+    result = task_extraction.extract_task_proposals(
+        student_text=HISTORY_TEXT,
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+    assert [p.title for p in result.proposals] == [
+        "Linear Algebra Midterm",
+        "Operating Systems Presentation",
+    ]
+    # Neither task got a deadline, and neither was dropped for lacking one.
+    assert all(
+        p.due_date is None and p.due_at is None
+        for p in result.proposals
+    )
+    assert result.warnings == []
+
+    # The prompt says a listed task needs no deadline.
+    system = captured["messages"][0]["content"]
+    assert "Linear Algebra midterm" in system
+    assert "and an Operating Systems presentation" in system
+
+
+def test_the_prompt_asks_for_only_the_referenced_task(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, host, timeout=None):
+            pass
+
+        def chat(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                message=SimpleNamespace(content="{}")
+            )
+
+    monkeypatch.setattr(task_extraction, "Client", FakeClient)
+
+    task_extraction.extract_task_proposals(
+        student_text=FOLLOW_UP_TEXT,
+        timezone_name="Europe/Istanbul",
+        current_time_utc="2026-11-25T09:00:00Z",
+        history=[
+            {"role": "user", "content": HISTORY_TEXT},
+            {"role": "assistant", "content": "I identified 2 tasks."},
+        ],
+    )
+
+    system = captured["messages"][0]["content"]
+
+    assert "the second one" in system
+    assert "ONLY that one task" in system
+    assert "Never re-extract the other tasks" in system
+    # The earlier turn is in the messages, the current one last.
+    roles = [message["role"] for message in captured["messages"][1:]]
+    assert roles == ["user", "assistant", "user"]

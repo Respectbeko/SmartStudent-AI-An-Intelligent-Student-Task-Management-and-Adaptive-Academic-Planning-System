@@ -316,6 +316,40 @@ _HIGH_PRIORITY = re.compile(
 )
 
 
+# A follow-up that names no task but points back at one ("the second one",
+# "that one", "it"). The message is then about a single earlier task, so its
+# own words about urgency apply to that task.
+_REFERENTIAL_CUE = re.compile(
+    r"\b(?:the\s+(?:first|second|third|last)\s+one|that\s+one|this\s+one|"
+    r"it|it's|its)\b",
+    re.IGNORECASE,
+)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.casefold())
+
+
+def _contains_word(text: str, word: str) -> bool:
+    return bool(re.search(rf"\b{re.escape(word)}\b", text, re.IGNORECASE))
+
+
+def _has_task_noun(text: str) -> bool:
+    """Whether the text names a deliverable of its own."""
+
+    return any(_contains_word(text, noun) for noun in _TASK_NOUNS)
+
+
+def _is_referential_followup(student_text: str) -> bool:
+    """Whether the message points back at an earlier task instead of naming
+    one: no task noun of its own, but a cue that says "that one"."""
+
+    if _has_task_noun(student_text):
+        return False
+
+    return bool(_REFERENTIAL_CUE.search(student_text))
+
+
 def explicit_priority(title: str, category: str | None, student_text: str) -> str:
     """"low", "high" or "medium" from the student's own words about this task.
 
@@ -357,6 +391,15 @@ def explicit_priority(title: str, category: str | None, student_text: str) -> st
         return "low"
     if _HIGH_PRIORITY.search(matching):
         return "high"
+
+    if not matching_clauses and _is_referential_followup(student_text):
+        # "The second one is ... and it's very important": the message names
+        # no deliverable, so its own words are about the task it points at.
+        if _LOW_PRIORITY.search(student_text):
+            return "low"
+        if _HIGH_PRIORITY.search(student_text):
+            return "high"
+
     return "medium"
 
 
@@ -433,7 +476,19 @@ def extract_task_proposals(
                 "- 'report due December 5 at 23:00' -> deadline_words "
                 "'December 5', time_words '23:00'\n"
                 "- 'prepare my presentation' -> deadline_words null, "
-                "time_words null\n\n"
+                "time_words null\n"
+                "- 'I have a Linear Algebra midterm and an Operating Systems "
+                "presentation' -> TWO proposals, both with deadline_words "
+                "null and time_words null (a listed task needs no deadline "
+                "to be a task)\n\n"
+
+                "FOLLOW-UPS:\n"
+                "1. When the current message refers to a single earlier item "
+                "('the second one', 'that one', 'it'), extract ONLY that one "
+                "task. Never re-extract the other tasks from earlier turns.\n"
+                "2. Use the earlier messages to know which task is meant "
+                "(its title and category), but the deadline and the priority "
+                "come from the current message only.\n\n"
 
                 "PRIORITY RULES:\n"
                 "1. Default to medium.\n"
@@ -722,6 +777,41 @@ TIME_UNREADABLE = (
 )
 
 
+# "the second one", "the last one": a message that points at one earlier
+# task instead of naming one.
+_ORDINAL_FOLLOWUP = re.compile(
+    r"\bthe\s+(first|second|third|last)\s+one\b", re.IGNORECASE
+)
+
+# Which proposal an ordinal points at, oldest first as the model returns it.
+_ORDINALS = {"first": 0, "second": 1, "third": 2, "last": -1}
+
+
+def _filter_ordinal_followup(
+    proposals: list[TaskProposal], student_text: str
+) -> list[TaskProposal]:
+    """Keep only the one task an ordinal follow-up points at.
+
+    A model that answers "the second one is due Monday" by re-listing both
+    earlier tasks is right about which task is meant, so the extra ones are
+    dropped here rather than shown to the student twice. Only a message that
+    names no deliverable of its own counts, so "I have a project, the second
+    "one is urgent" keeps both.
+    """
+
+    if len(proposals) <= 1 or _has_task_noun(student_text):
+        return proposals
+
+    match = _ORDINAL_FOLLOWUP.search(student_text)
+
+    if match is None:
+        return proposals
+
+    index = _ORDINALS[match.group(1).casefold()]
+
+    return [proposals[index]]
+
+
 def parse_proposal_response(
     raw_content: str,
     timezone_name: str = "UTC",
@@ -800,5 +890,9 @@ def parse_proposal_response(
             else f"{unreadable} suggested tasks couldn't be read "
             "and were left out."
         )
+
+    # A follow-up that points at one earlier task is answered with that one,
+    # even when the model re-listed the rest.
+    proposals = _filter_ordinal_followup(proposals, student_text)
 
     return ProposalResponse(proposals=proposals, warnings=warnings)
