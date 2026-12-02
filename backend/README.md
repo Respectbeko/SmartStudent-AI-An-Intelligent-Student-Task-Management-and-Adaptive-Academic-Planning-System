@@ -137,7 +137,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 - From the Android emulator: `http://10.0.2.2:8000/api/v1/`. `--host 0.0.0.0` is needed for that.
 - If port 5432 is already taken by another PostgreSQL, `docker compose up` fails: change the host port in `compose.yaml` (e.g. `127.0.0.1:5433:5432`) and in `DATABASE_URL`.
 
-**Without Docker** (a quick local try, not for the demo): SQLite works for everything. Set `DATABASE_URL=sqlite:///C:/smartstudent/dev.db` (any absolute path; macOS/Linux `sqlite:////home/you/dev.db`) in `.env`, skip `docker compose`, and run `alembic upgrade head` and `uvicorn` as above.
+**Without Docker** (a quick local try, not for the demo): SQLite works for everything. Set `DATABASE_URL=sqlite:///C:/smartstudent/dev.db` (any absolute path whose folder exists, so create `C:\smartstudent` first; macOS/Linux `sqlite:////home/you/dev.db`) in `.env`, skip `docker compose`, and run `alembic upgrade head` and `uvicorn` as above.
 
 ### The whole system (backend + AI service + Ollama)
 

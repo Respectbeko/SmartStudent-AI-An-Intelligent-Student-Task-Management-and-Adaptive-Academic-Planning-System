@@ -14,7 +14,7 @@ student confirms it, and the MCP tools stay inside the student of the header.
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,7 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import ChatMessage, ProposedTask, StudyPlan, Task
+from app.models import ChatMessage, Job, ProposedTask, StudyPlan, Task, TaskExtraction
 from app.routers.mcp_server import TASK_NOT_FOUND
 from tests.conftest import TEST_INTERNAL_KEY, TEST_SECRET, FakeAIService
 from tests.test_documents import pdf_bytes
@@ -321,6 +321,46 @@ def test_nothing_the_ai_proposes_is_saved_until_the_student_confirms(
     assert sorted(t["title"] for t in ok(api.get(f"{API}/tasks", headers=ada))) == ["Lab report", "Quiz (edited)"]
     ok(api.post(f"{API}/study-plans/{world.plan}/confirm", headers=ada))
     assert ok(api.get(f"{API}/study-plans/current", headers=ada))["id"] == world.plan
+
+
+# --- Clean-ups delete only the caller's rows -----------------------------------------------
+
+
+def owned(engine: Engine, student: str) -> dict[str, int]:
+    with Session(engine) as session:
+        return {
+            model.__name__: session.scalar(
+                select(func.count()).select_from(model).where(model.student_id == uuid.UUID(student))
+            )
+            for model in (StudyPlan, Job, TaskExtraction)
+        }
+
+
+def test_bobs_clean_ups_and_confirms_never_delete_adas_plans_jobs_or_extractions(
+    api: TestClient, ada: dict[str, str], bob: dict[str, str], world: World, engine: Engine
+) -> None:
+    # Ada: a confirmed plan, a second plan left proposed, finished jobs and an
+    # extraction result. Then days pass, so all of them are old enough for
+    # the clean-ups that run when *Bob* generates or extracts.
+    ok(api.post(f"{API}/study-plans/{world.plan}/confirm", headers=ada))
+    second = ok(api.post(f"{API}/study-plans/generate",
+                         json={"start_date": "2026-11-30", "end_date": "2026-12-06"}, headers=ada), 202)
+    assert ok(api.get(f"{API}/jobs/{second['id']}", headers=ada))["status"] == "succeeded"
+    ada_id = student_id(api, ada)
+    before = owned(engine, ada_id)
+    assert before == {"StudyPlan": 2, "Job": 3, "TaskExtraction": 1}
+    api.app.state.clock.now = NOW + timedelta(days=5)  # type: ignore[attr-defined]
+
+    ok(api.post(f"{API}/tasks", json={"title": "Bob's essay"}, headers=bob), 201)
+    job = ok(api.post(f"{API}/study-plans/generate",
+                      json={"start_date": "2026-12-05", "end_date": "2026-12-11"}, headers=bob), 202)
+    plan = ok(api.get(f"{API}/jobs/{job['id']}", headers=bob))["result_id"]
+    ok(api.post(f"{API}/study-plans/{plan}/confirm", headers=bob))
+    document = ok(api.post(f"{API}/documents", files={"file": ("bob.pdf", pdf_bytes(), "application/pdf")},
+                           headers=bob), 202)
+    ok(api.post(f"{API}/tasks/extract", json={"document_id": document["id"]}, headers=bob), 202)
+
+    assert owned(engine, ada_id) == before
 
 
 # --- MCP: only the student of the header --------------------------------------------------
