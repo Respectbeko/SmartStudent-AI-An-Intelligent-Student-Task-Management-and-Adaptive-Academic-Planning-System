@@ -14,6 +14,7 @@ citations only to the student's documents) and only the plainest facts of
 the answers. `README.md` → "Tests" explains how to start the system for them.
 """
 
+import io
 import os
 import time
 import uuid
@@ -24,8 +25,10 @@ from typing import Any
 
 import httpx2
 import pytest
+from pypdf import PdfWriter
 
 from app.study_planning import SUMMARY_WITHOUT_AI
+from app.uploads import PDF_UNREADABLE
 
 API_URL = os.environ.get("LIVE_API_URL", "").rstrip("/")
 AI_URL = os.environ.get("LIVE_AI_URL", "").rstrip("/")
@@ -251,18 +254,48 @@ def test_a_document_is_processed_answered_from_extracted_and_deleted_everywhere(
         assert left["citations"] == []
 
 
-def test_an_unreadable_document_fails_with_a_reason(http: httpx2.Client, ada: dict[str, str]) -> None:
-    # A real PDF header with nothing readable behind it.
-    broken = b"%PDF-1.7\n" + os.urandom(2000)
-    response = http.post("/documents", headers=ada, files={"file": ("broken.pdf", broken, "application/pdf")})
-    if response.status_code == 415:  # refused at upload: also fine
-        return
-    document_id = ok(response, 202)["id"]
-    document = wait_for(
-        lambda: ok(http.get(f"/documents/{document_id}", headers=ada)),
+def finished_document(http: httpx2.Client, headers: dict[str, str], document_id: str) -> dict[str, Any]:
+    return wait_for(
+        lambda: ok(http.get(f"/documents/{document_id}", headers=headers)),
         lambda d: d["status"] != "processing",
         DOCUMENT_TIMEOUT,
         "document",
     )
-    assert document["status"] == "failed"
-    assert document["error_message"]
+
+
+def test_a_damaged_pdf_fails_at_the_backends_own_check(http: httpx2.Client, ada: dict[str, str]) -> None:
+    # A PDF header with nothing readable behind it: the backend can't count
+    # its pages, so it never reaches the AI service.
+    broken = b"%PDF-1.7\n" + os.urandom(2000)
+    uploaded = ok(http.post("/documents", headers=ada, files={"file": ("broken.pdf", broken, "application/pdf")}), 202)
+
+    document = finished_document(http, ada, uploaded["id"])
+
+    assert (document["status"], document["error_message"]) == ("failed", PDF_UNREADABLE)
+
+
+# The AI service's message for a file without text (ai-service/app/rag/extractors.py,
+# NO_READABLE_TEXT). The backend has no such text, so seeing it proves the AI
+# service's `422 {"error_message"}` reached the student unchanged.
+AI_NO_READABLE_TEXT = "This file has no readable text."
+
+
+def test_a_pdf_without_text_is_rejected_by_the_ai_service_with_its_reason(
+    http: httpx2.Client, ada: dict[str, str]
+) -> None:
+    # Like a scan without a text layer: a valid PDF that passes every check of
+    # the backend, but the AI service finds no text in it.
+    writer = PdfWriter()
+    for _ in range(2):
+        writer.add_blank_page(width=595, height=842)
+    blank = io.BytesIO()
+    writer.write(blank)
+    uploaded = ok(http.post("/documents", headers=ada,
+                            files={"file": ("scan.pdf", blank.getvalue(), "application/pdf")}), 202)
+
+    document = finished_document(http, ada, uploaded["id"])
+
+    assert (document["status"], document["error_message"]) == ("failed", AI_NO_READABLE_TEXT), document
+    # A failed document is never used for answers.
+    answer = ok(http.post("/assistant/ask", json={"question": "What is in the scan?"}, headers=ada))
+    assert answer == {"status": "insufficient_evidence", "answer": None, "citations": []}
