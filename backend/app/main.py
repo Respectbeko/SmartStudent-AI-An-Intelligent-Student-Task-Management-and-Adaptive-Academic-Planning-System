@@ -9,17 +9,19 @@ startup, so the app starts (and `health` answers) without touching the database.
 
 import asyncio
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import APIRouter, FastAPI
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.ai_client import AIClient
 from app.clock import Clock, system_clock
 from app.config import Settings, get_settings
-from app.database import get_session_factory
+from app.database import get_session_factory, make_engine
 from app.documents import DocumentProcessor, retry_deletions
 from app.errors import install_error_handlers
 from app.routers import auth, availability, chat, documents, study_plans, tasks
@@ -34,13 +36,30 @@ def create_app(
     settings: Settings | None = None, *, ai_client: AIClient | None = None, clock: Clock | None = None
 ) -> FastAPI:
     """`ai_client` replaces the real AI service client, `clock` the current time (tests)."""
+    own_settings = settings is not None
     settings = settings or get_settings()
     prefix = settings.API_V1_PREFIX
     docs_enabled = settings.ENVIRONMENT != "production"
 
+    # An app made with its own settings (tests) uses their DATABASE_URL, never
+    # the one in backend/.env: otherwise a test could read or change the
+    # developer's database (e.g. queue their documents again at startup).
+    own_engine: list[Engine] = []
+    own_sessions: list[sessionmaker[Session]] = []
+    own_lock = threading.Lock()
+
+    def configured_sessions() -> sessionmaker[Session]:
+        if not own_settings:
+            return get_session_factory()
+        with own_lock:
+            if not own_sessions:
+                own_engine.append(make_engine(settings.DATABASE_URL))
+                own_sessions.append(sessionmaker(bind=own_engine[0], autoflush=False, expire_on_commit=False))
+            return own_sessions[0]
+
     def open_session() -> Session:
         # Looked up per call, so tests can set app.state.session_factory.
-        factory = app.state.session_factory or get_session_factory()
+        factory = app.state.session_factory or configured_sessions()
         return factory()
 
     mcp_server = create_mcp_server(open_session, settings)
@@ -79,6 +98,8 @@ def create_app(
             retries.cancel()
             with suppress(asyncio.CancelledError):
                 await retries
+            for engine in own_engine:
+                engine.dispose()
 
     app = FastAPI(
         lifespan=lifespan,
