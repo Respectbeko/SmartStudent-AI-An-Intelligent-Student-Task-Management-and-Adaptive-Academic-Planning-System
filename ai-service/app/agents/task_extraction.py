@@ -10,6 +10,7 @@ from ollama import Client, ResponseError
 from pydantic import BaseModel, Field, ValidationError
 
 from app.agents.deadline_words import (
+    MONTHS,
     appears_in,
     resolve_date,
     resolve_time,
@@ -298,7 +299,7 @@ _PRIORITY_CLAUSES = re.compile(
 _GENERIC_TITLE_WORDS = {
     "assignment", "exam", "examination", "midterm",
     "project", "quiz", "presentation", "preparation",
-    "study", "task", "report", "essay", "homework", "lab",
+    "study", "task", "report", "essay", "homework", "lab", "final",
     "my", "the", "a", "an", "for", "of", "to",
 }
 _TASK_NOUNS = {
@@ -367,11 +368,27 @@ def _is_referential_followup(student_text: str) -> bool:
     )
 
 
+def _task_kinds(title: str, category: str | None) -> set[str]:
+    """The kind of task a proposal is, as task nouns: {"exam"} for
+    "Algorithms exam", {"lab", "report"} for "Networks lab report".
+
+    "final" counts only on its own, since in "Final Project" it describes
+    the project.
+    """
+
+    kinds = set(re.findall(r"[a-z]+", title.lower())) & _TASK_NOUNS
+    if category and category.lower() in _TASK_NOUNS:
+        kinds.add(category.lower())
+
+    return kinds - {"final"} or kinds
+
+
 def explicit_priority(
     title: str,
     category: str | None,
     student_text: str,
     single_followup: bool = False,
+    other_tasks: list[tuple[str, str | None]] | None = None,
 ) -> str:
     """"low", "high" or "medium" from the student's own words about this task.
 
@@ -383,6 +400,11 @@ def explicit_priority(
     message ("the second one is very important"). The message's own words
     then apply to it even though they don't name it. With several tasks
     there is no telling which one "it" means, so they stay medium.
+
+    `other_tasks` are the other proposals for the same message, as
+    (title, category). When given, a clause naming the task only by its
+    kind ("the exam is very important") counts for it, as long as no other
+    proposal is that kind of task too.
     """
 
     clauses = [c for c in _PRIORITY_CLAUSES.split(student_text) if c.strip()]
@@ -400,12 +422,19 @@ def explicit_priority(
             for word in candidates if word
         )
 
+    # Kinds of task only this proposal is, so "the exam" means it.
+    own_kinds: set[str] = set()
+    if other_tasks is not None:
+        own_kinds = _task_kinds(title, category)
+        for other_title, other_category in other_tasks:
+            own_kinds -= _task_kinds(other_title, other_category)
+
     # A clause about this task, and one right after it that names no task
     # at all ("... project due Friday. It is urgent.").
     matching_clauses = []
     previous_matched = False
     for clause in clauses:
-        if names(clause, words):
+        if names(clause, words) or names(clause, own_kinds):
             matching_clauses.append(clause)
             previous_matched = True
         elif previous_matched and not names(clause, _TASK_NOUNS):
@@ -547,12 +576,112 @@ def extract_task_proposals(
         response_format=ModelProposalResponse.model_json_schema(),
     )
 
-    return parse_proposal_response(
+    result = parse_proposal_response(
         raw_content,
         timezone_name=timezone_name,
         student_text=student_text,
         current_time_utc=current_time_utc,
     )
+
+    # qwen2.5:3b leaves out a task without a deadline named next to one with
+    # a deadline ("project by next Wednesday, and I have a History quiz").
+    # Prompt changes only moved the misses around, so the parts of the
+    # message that name a task no proposal covers are asked about once more,
+    # on their own and without the history.
+    missed = _missed_clauses(result.proposals, student_text)
+
+    if not missed:
+        return result
+
+    missed_text = " ".join(missed)
+    extra = parse_proposal_response(
+        _ollama_chat(
+            messages=[messages[0], {"role": "user", "content": missed_text}],
+            response_format=ModelProposalResponse.model_json_schema(),
+        ),
+        timezone_name=timezone_name,
+        student_text=student_text,
+        current_time_utc=current_time_utc,
+    )
+
+    titles = {proposal.title.casefold() for proposal in result.proposals}
+    added = [
+        proposal
+        for proposal in extra.proposals
+        if proposal.title.casefold() not in titles
+        and _clause_is_covered(missed_text, [proposal])
+    ]
+
+    return ProposalResponse(
+        proposals=result.proposals + added,
+        warnings=result.warnings
+        + [
+            warning
+            for warning in extra.warnings
+            if any(proposal.title in warning for proposal in added)
+        ],
+    )
+
+
+def _identifying_words(title: str) -> set[str]:
+    """The words of a title that say which task it is ("history" in
+    "History quiz"), without the generic ones."""
+
+    return set(re.findall(r"[a-z0-9]+", title.lower())) - _GENERIC_TITLE_WORDS
+
+
+def _clause_is_covered(clause: str, proposals: list[TaskProposal]) -> bool:
+    """Whether one of the proposals is the task this clause names.
+
+    It is if one of a title's identifying words is in the clause, or if a
+    proposal is the same kind of task (task noun or category): "the exam is
+    very important" next to "Algorithms exam" is about that exam. Two tasks
+    of one kind ("a Math quiz and a History quiz") therefore aren't
+    rechecked.
+    """
+
+    clause_nouns = {n for n in _TASK_NOUNS if _contains_word(clause, n)}
+
+    for proposal in proposals:
+        if any(
+            _contains_word(clause, word)
+            for word in _identifying_words(proposal.title)
+        ):
+            return True
+
+        nouns = set(re.findall(r"[a-z]+", proposal.title.lower()))
+        nouns.add((proposal.category or "").lower())
+        if nouns & clause_nouns:
+            return True
+
+    return False
+
+
+def _missed_clauses(
+    proposals: list[TaskProposal], student_text: str
+) -> list[str]:
+    """The clauses of the message that name a task no proposal covers.
+
+    Only when the model proposed something: a message it found no task in
+    ("how do I study for an exam?") isn't second-guessed.
+    """
+
+    if not proposals:
+        return []
+
+    return [
+        # ", and I have a quiz" splits at the comma: drop the leading "and".
+        _LEADING_CONJUNCTION.sub("", clause.strip())
+        for clause in _PRIORITY_CLAUSES.split(student_text)
+        if clause.strip()
+        and any(_contains_word(clause, noun) for noun in _TASK_NOUNS)
+        and not _clause_is_covered(clause, proposals)
+    ]
+
+
+_LEADING_CONJUNCTION = re.compile(
+    r"^(?:and|but|also|while|whereas|plus)\s+", re.IGNORECASE
+)
 
 
 class ModelProposal(BaseModel):
@@ -598,8 +727,13 @@ def _normalise_proposal(
     zone: ZoneInfo,
     today: date | None = None,
     student_text: str = "",
+    check_clauses: bool = False,
 ) -> dict:
     """Fix spellings and deadline fields the model often gets slightly wrong.
+
+    With `check_clauses` (chat messages, not documents) the deadline words
+    are also checked against the clause about this task: see
+    `_deadline_words_for_task`.
 
     The model's answer gives the deadline as the student's own words
     (`deadline_words`, `time_words`), which are turned into `due_date` or
@@ -613,11 +747,34 @@ def _normalise_proposal(
     proposal = dict(proposal)
     raw_time = proposal.pop("due_time", None)
 
-    if "deadline_words" in proposal or "time_words" in proposal:
-        # The current answer format: the student's own words.
+    no_deadline_at_all = (
+        raw_time is None
+        and not proposal.get("due_date")
+        and not proposal.get("due_at")
+    )
+
+    if (
+        "deadline_words" in proposal
+        or "time_words" in proposal
+        or (check_clauses and no_deadline_at_all)
+    ):
+        # The current answer format: the student's own words. (With no
+        # deadline field at all, a chat message is still read for one.)
+        day_words = proposal.pop("deadline_words", None)
+        time_words = proposal.pop("time_words", None)
+
+        if check_clauses and student_text:
+            day_words, time_words = _deadline_words_for_task(
+                proposal.get("title"),
+                proposal.get("category"),
+                day_words,
+                time_words,
+                student_text,
+            )
+
         due_date, due_at, warning = _deadline_from_words(
-            proposal.pop("deadline_words", None),
-            proposal.pop("time_words", None),
+            day_words,
+            time_words,
             today,
             student_text,
             zone,
@@ -632,6 +789,97 @@ def _normalise_proposal(
     proposal["due_date_only"] = due_date is not None
     proposal["_deadline_warning"] = warning
     return _normalise_labels(proposal)
+
+
+# A clause whose deadline may cover several tasks ("are both due Friday").
+_SHARED_DEADLINE = re.compile(
+    r"\b(?:both|all|each|they|them|are)\b", re.IGNORECASE
+)
+
+# A clause about starting work, not about a deadline ("I'll start the essay
+# tomorrow").
+_START_WORDS = re.compile(
+    r"\b(?:start|starting|begin|beginning|work(?:ing)?\s+on)\b", re.IGNORECASE
+)
+
+_FULL_WEEKDAYS = (
+    "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+)
+_MONTH_NAMES = "|".join(sorted(MONTHS, key=len, reverse=True))
+
+# A clear day right after a deadline word: "for next Tuesday", "due on
+# December 18", "is tomorrow". Only full weekday names ("sun" is a word).
+_DAY_AFTER_CUE = re.compile(
+    r"\b(?:due(?:\s+(?:on|by))?|by|on|for|before|until|till|is)\s+("
+    r"today|tonight|tomorrow|"
+    rf"(?:(?:this|next|coming)\s+)?(?:{_FULL_WEEKDAYS})|"
+    rf"(?:{_MONTH_NAMES})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?|"
+    rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_NAMES})(?:,?\s+\d{{4}})?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _clauses(text: str) -> list[str]:
+    return [c.strip() for c in _PRIORITY_CLAUSES.split(text) if c.strip()]
+
+
+def _names_this_task(clause: str, title: str, category: str | None) -> bool:
+    return any(
+        _contains_word(clause, word)
+        for word in _identifying_words(title) | _task_kinds(title, category)
+    )
+
+
+def _deadline_words_for_task(
+    title, category, day_words, time_words, student_text: str
+):
+    """The deadline words checked against the clauses of the message.
+
+    - Words found only in a clause about another task ("a Genetics exam,
+      and the Robotics project is due on December 18") are not this task's
+      deadline: dropped, with the time.
+    - No words from the model, but the clause about this task has a clear
+      day after a deadline word ("a Marketing presentation for next
+      Tuesday"): those words are used. The day and time are then checked
+      and resolved as usual.
+    """
+
+    if not isinstance(title, str) or not title.strip():
+        return day_words, time_words
+
+    clauses = _clauses(student_text)
+
+    if isinstance(day_words, str) and day_words.strip():
+        wanted = " ".join(day_words.split()).casefold()
+        containing = [
+            clause
+            for clause in clauses
+            if wanted in " ".join(clause.split()).casefold()
+        ]
+
+        if containing and all(
+            _has_task_noun(clause)
+            and not _names_this_task(clause, title, category)
+            and not _SHARED_DEADLINE.search(clause)
+            for clause in containing
+        ):
+            return None, None
+
+        return day_words, time_words
+
+    if time_words:
+        return day_words, time_words
+
+    for clause in clauses:
+        if _names_this_task(clause, title, category) and not (
+            _START_WORDS.search(clause)
+        ):
+            match = _DAY_AFTER_CUE.search(clause)
+            if match:
+                return match.group(1), None
+
+    return day_words, time_words
 
 
 def _deadline_from_words(
@@ -887,7 +1135,9 @@ def parse_proposal_response(
             entries.append((None, None))
             continue
 
-        normalised = _normalise_proposal(item, zone, today, student_text)
+        normalised = _normalise_proposal(
+            item, zone, today, student_text, check_clauses=True
+        )
         deadline_warning = normalised.pop("_deadline_warning")
 
         try:
@@ -916,6 +1166,11 @@ def parse_proposal_response(
                 proposal.category,
                 student_text,
                 single_followup=single,
+                other_tasks=[
+                    (other.title, other.category)
+                    for other in proposals
+                    if other is not proposal
+                ],
             )
 
     # A "warnings" list the model may still write is ignored (see
