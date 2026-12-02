@@ -519,8 +519,15 @@ def test_ordinal_followup_low_priority(monkeypatch):
 )
 def test_referential_priority_without_a_task_noun(message, expected):
     assert task_extraction.explicit_priority(
-        "Operating Systems Presentation", "Presentation", message
+        "Operating Systems Presentation",
+        "Presentation",
+        message,
+        single_followup=True,
     ) == expected
+    # Without knowing it is the only task, "it" names nothing.
+    assert task_extraction.explicit_priority(
+        "Operating Systems Presentation", "Presentation", message
+    ) == "medium"
 
 
 def test_a_referential_message_with_a_task_noun_keeps_the_old_behaviour():
@@ -626,3 +633,131 @@ def test_the_prompt_asks_for_only_the_referenced_task(monkeypatch):
     # The earlier turn is in the messages, the current one last.
     roles = [message["role"] for message in captured["messages"][1:]]
     assert roles == ["user", "assistant", "user"]
+
+
+def _parse(answer, message):
+    return task_extraction.parse_proposal_response(
+        json.dumps(answer),
+        timezone_name="Europe/Istanbul",
+        student_text=message,
+        current_time_utc="2026-11-25T09:00:00Z",
+    )
+
+
+def test_an_ordinal_past_the_end_keeps_every_task():
+    """"The third one" with two tasks can't be matched; no crash."""
+
+    result = _parse(ORDINAL_BOTH_TASKS, "The third one is due Friday.")
+
+    assert [p.title for p in result.proposals] == [
+        "Linear Algebra Midterm",
+        "Operating Systems Presentation",
+    ]
+
+
+def test_an_unreadable_task_does_not_shift_the_ordinal():
+    answer = {
+        "proposals": [
+            {"title": "", "category": "Exam"},
+            {"title": "Operating Systems Presentation",
+             "category": "Presentation"},
+            {"title": "Networks Lab Report", "category": "Lab"},
+        ]
+    }
+
+    result = _parse(answer, "The second one is urgent.")
+
+    assert [p.title for p in result.proposals] == [
+        "Operating Systems Presentation"
+    ]
+    assert result.proposals[0].priority == "high"
+    # The unreadable first item isn't the one asked about.
+    assert result.warnings == []
+
+
+def test_the_ordinal_on_an_unreadable_task_says_so():
+    answer = {
+        "proposals": [
+            {"title": "Linear Algebra Midterm", "category": "Exam"},
+            {"title": "", "category": "Presentation"},
+        ]
+    }
+
+    result = _parse(answer, "The second one is urgent.")
+
+    assert result.proposals == []
+    assert result.warnings == [
+        "1 suggested task couldn't be read and was left out."
+    ]
+
+
+@pytest.mark.parametrize(
+    "message", ["That one is very important.", "It's urgent."]
+)
+def test_a_pronoun_followup_does_not_raise_every_listed_task(message):
+    """The model re-listed both tasks; "it" can't say which one is meant,
+    so neither is made high priority."""
+
+    result = _parse(ORDINAL_BOTH_TASKS, message)
+
+    assert [p.priority for p in result.proposals] == ["medium", "medium"]
+
+
+def test_a_pronoun_followup_sets_the_priority_of_a_lone_task():
+    answer = {"proposals": [ORDINAL_BOTH_TASKS["proposals"][1]]}
+
+    result = _parse(answer, "That one is very important.")
+
+    (proposal,) = result.proposals
+    assert proposal.priority == "high"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "My history essay isn't urgent",
+        "My history essay isn’t urgent",
+        "My history essay is not very important",
+        "My history essay is not that urgent",
+        "My history essay aren't urgent",
+        "My history essay, no rush",
+    ],
+)
+def test_negated_urgency_is_low(message):
+    assert task_extraction.explicit_priority(
+        "History Essay", "Essay", message
+    ) == "low"
+
+
+def test_the_final_one_is_an_ordinal_not_a_final_exam():
+    result = _parse(ORDINAL_BOTH_TASKS, "The final one is urgent.")
+
+    (proposal,) = result.proposals
+    assert proposal.title == "Operating Systems Presentation"
+    assert proposal.priority == "high"
+
+
+def test_a_final_exam_is_still_a_task_noun():
+    # "final" as a deliverable: not a follow-up, both tasks kept.
+    result = _parse(ORDINAL_BOTH_TASKS, "I have a final, the second one too")
+
+    assert len(result.proposals) == 2
+
+
+def test_no_deadline_warning_for_a_task_the_ordinal_dropped():
+    answer = {
+        "proposals": [
+            {"title": "Linear Algebra Midterm", "category": "Exam",
+             "deadline_words": "sometime soon"},
+            ORDINAL_BOTH_TASKS["proposals"][1],
+        ]
+    }
+
+    result = _parse(
+        answer, "The second one is due next Monday at 10:30 sometime soon."
+    )
+
+    assert [p.title for p in result.proposals] == [
+        "Operating Systems Presentation"
+    ]
+    assert result.warnings == []

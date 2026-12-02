@@ -306,8 +306,12 @@ _TASK_NOUNS = {
     "quiz", "presentation", "report", "essay", "homework", "lab", "thesis",
     "paper", "coursework", "test",
 }
+# Checked before _HIGH_PRIORITY, so "isn't urgent" and "not very important"
+# are low even though they contain "urgent" / "very important".
 _LOW_PRIORITY = re.compile(
-    r"\b(low priority|unimportant|not urgent|not important|can wait)\b",
+    r"\b(low priority|unimportant|can wait|no rush|"
+    r"(?:not|isn['’]t|aren['’]t|wasn['’]t)\s+"
+    r"(?:(?:that|very|too|really|so)\s+)?(?:urgent|important))\b",
     re.IGNORECASE,
 )
 _HIGH_PRIORITY = re.compile(
@@ -316,18 +320,22 @@ _HIGH_PRIORITY = re.compile(
 )
 
 
+# "the second one", "the last one", "the final one": a message that points
+# at one earlier task instead of naming one.
+_ORDINAL_FOLLOWUP = re.compile(
+    r"\bthe\s+(first|second|third|last|final)\s+one\b", re.IGNORECASE
+)
+
+# Which task an ordinal points at, oldest first as the model lists them.
+_ORDINALS = {"first": 0, "second": 1, "third": 2, "last": -1, "final": -1}
+
 # A follow-up that names no task but points back at one ("the second one",
 # "that one", "it"). The message is then about a single earlier task, so its
 # own words about urgency apply to that task.
 _REFERENTIAL_CUE = re.compile(
-    r"\b(?:the\s+(?:first|second|third|last)\s+one|that\s+one|this\s+one|"
-    r"it|it's|its)\b",
+    r"\b(?:that\s+one|this\s+one|it|it's|its)\b",
     re.IGNORECASE,
 )
-
-
-def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9']+", text.casefold())
 
 
 def _contains_word(text: str, word: str) -> bool:
@@ -335,7 +343,13 @@ def _contains_word(text: str, word: str) -> bool:
 
 
 def _has_task_noun(text: str) -> bool:
-    """Whether the text names a deliverable of its own."""
+    """Whether the text names a deliverable of its own.
+
+    "the final one" is an ordinal, not a final exam, so ordinals are taken
+    out first.
+    """
+
+    text = _ORDINAL_FOLLOWUP.sub(" ", text)
 
     return any(_contains_word(text, noun) for noun in _TASK_NOUNS)
 
@@ -347,15 +361,28 @@ def _is_referential_followup(student_text: str) -> bool:
     if _has_task_noun(student_text):
         return False
 
-    return bool(_REFERENTIAL_CUE.search(student_text))
+    return bool(
+        _ORDINAL_FOLLOWUP.search(student_text)
+        or _REFERENTIAL_CUE.search(student_text)
+    )
 
 
-def explicit_priority(title: str, category: str | None, student_text: str) -> str:
+def explicit_priority(
+    title: str,
+    category: str | None,
+    student_text: str,
+    single_followup: bool = False,
+) -> str:
     """"low", "high" or "medium" from the student's own words about this task.
 
     Only explicit wording counts ("urgent", "not urgent", ...), in the
     clauses that name the task, so neither a deadline nor the category makes
     a task high priority, and the model can't invent or drop a priority.
+
+    `single_followup` is True only when this is the one task proposed for a
+    message ("the second one is very important"). The message's own words
+    then apply to it even though they don't name it. With several tasks
+    there is no telling which one "it" means, so they stay medium.
     """
 
     clauses = [c for c in _PRIORITY_CLAUSES.split(student_text) if c.strip()]
@@ -392,7 +419,11 @@ def explicit_priority(title: str, category: str | None, student_text: str) -> st
     if _HIGH_PRIORITY.search(matching):
         return "high"
 
-    if not matching_clauses and _is_referential_followup(student_text):
+    if (
+        single_followup
+        and not matching_clauses
+        and _is_referential_followup(student_text)
+    ):
         # "The second one is ... and it's very important": the message names
         # no deliverable, so its own words are about the task it points at.
         if _LOW_PRIORITY.search(student_text):
@@ -777,39 +808,42 @@ TIME_UNREADABLE = (
 )
 
 
-# "the second one", "the last one": a message that points at one earlier
-# task instead of naming one.
-_ORDINAL_FOLLOWUP = re.compile(
-    r"\bthe\s+(first|second|third|last)\s+one\b", re.IGNORECASE
-)
-
-# Which proposal an ordinal points at, oldest first as the model returns it.
-_ORDINALS = {"first": 0, "second": 1, "third": 2, "last": -1}
+# One entry per item in the model's answer, in its order: the proposal, or
+# None when it couldn't be read, and its deadline warning, if any.
+_Entry = tuple[TaskProposal | None, str | None]
 
 
 def _filter_ordinal_followup(
-    proposals: list[TaskProposal], student_text: str
-) -> list[TaskProposal]:
+    entries: list[_Entry], student_text: str
+) -> list[_Entry]:
     """Keep only the one task an ordinal follow-up points at.
 
     A model that answers "the second one is due Monday" by re-listing both
     earlier tasks is right about which task is meant, so the extra ones are
     dropped here rather than shown to the student twice. Only a message that
     names no deliverable of its own counts, so "I have a project, the second
-    "one is urgent" keeps both.
+    one is urgent" keeps both.
+
+    The ordinal counts the model's items as listed, unreadable ones
+    included, so a dropped item doesn't shift "the second one" onto the
+    third. An ordinal past the end of the list ("the third one" with two
+    tasks) can't be matched, so everything is kept.
     """
 
-    if len(proposals) <= 1 or _has_task_noun(student_text):
-        return proposals
+    if len(entries) <= 1 or _has_task_noun(student_text):
+        return entries
 
     match = _ORDINAL_FOLLOWUP.search(student_text)
 
     if match is None:
-        return proposals
+        return entries
 
     index = _ORDINALS[match.group(1).casefold()]
 
-    return [proposals[index]]
+    if index >= len(entries):
+        return entries
+
+    return [entries[index]]
 
 
 def parse_proposal_response(
@@ -846,13 +880,11 @@ def parse_proposal_response(
         if current_time_utc
         else None
     )
-    proposals: list[TaskProposal] = []
-    deadline_warnings: list[str] = []
-    unreadable = 0
+    entries: list[_Entry] = []
 
     for item in raw_proposals:
         if not isinstance(item, dict):
-            unreadable += 1
+            entries.append((None, None))
             continue
 
         normalised = _normalise_proposal(item, zone, today, student_text)
@@ -861,24 +893,38 @@ def parse_proposal_response(
         try:
             proposal = TaskProposal.model_validate(normalised)
         except ValidationError:
-            unreadable += 1
+            entries.append((None, None))
             continue
 
-        if student_text:
-            # Only the student's explicit words set a priority.
-            proposal.priority = explicit_priority(
-                proposal.title, proposal.category, student_text
-            )
+        entries.append((proposal, deadline_warning))
 
-        proposals.append(proposal)
-        if deadline_warning:
-            deadline_warnings.append(
-                deadline_warning.format(title=proposal.title)
+    # A follow-up that points at one earlier task is answered with that one,
+    # even when the model re-listed the rest. Done before the priorities and
+    # warnings, so neither is about a task that isn't proposed.
+    entries = _filter_ordinal_followup(entries, student_text)
+
+    proposals = [proposal for proposal, _ in entries if proposal is not None]
+    unreadable = len(entries) - len(proposals)
+
+    if student_text:
+        # Only the student's explicit words set a priority. A message that
+        # only points back ("it's urgent") sets it only for a lone task.
+        single = len(proposals) == 1
+        for proposal in proposals:
+            proposal.priority = explicit_priority(
+                proposal.title,
+                proposal.category,
+                student_text,
+                single_followup=single,
             )
 
     # A "warnings" list the model may still write is ignored (see
     # ModelProposalResponse).
-    warnings = list(deadline_warnings)
+    warnings = [
+        warning.format(title=proposal.title)
+        for proposal, warning in entries
+        if proposal is not None and warning
+    ]
 
     if unreadable:
         logger.warning(
@@ -890,9 +936,5 @@ def parse_proposal_response(
             else f"{unreadable} suggested tasks couldn't be read "
             "and were left out."
         )
-
-    # A follow-up that points at one earlier task is answered with that one,
-    # even when the model re-listed the rest.
-    proposals = _filter_ordinal_followup(proposals, student_text)
 
     return ProposalResponse(proposals=proposals, warnings=warnings)
