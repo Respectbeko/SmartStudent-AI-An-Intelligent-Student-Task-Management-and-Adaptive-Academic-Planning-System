@@ -1,6 +1,6 @@
 # Sprint 4 review: RAG and academic assistant
 
-**Status: draft.** The team held the demo on 2026-11-29, together with the Sprint 3 demo (see "Demo session" below). The team's agreement on the retrospective actions is still open.
+**Status: done.** The team held the demo on 2026-11-29, together with the Sprint 3 demo (see "Demo session" below), and agreed on the retrospective actions.
 
 **Sprint goal:** let students upload academic PDFs and ask questions grounded in their documents.
 **Planned deliverable:** a RAG-based academic assistant integrated into the Android application.
@@ -54,6 +54,7 @@ Checked against the Sprint 4 goal and items in #7 and the build order in `docs/r
 | Flaky test: the document processor thread test failed about 1 in 5 runs | test runs | #63 |
 | Task extraction from a document ran until the 300 s timeout; extracted tasks were all "other" with made-up priorities; a "not found" answer was marked as answered; one test used the real model and folder | review and live run of #80 | #81 |
 | Ask counted a related fact as the answer ("Where is the final exam held?" → the exam's weight) | end-to-end run on `main` | #82 |
+| A file deleted while the AI service was reading it stayed in the upload folder when the read then failed | Sprint 4 bug check on `main` (2026-12-01) | #84 |
 
 **Known limits and feedback (not fixed)**
 
@@ -104,6 +105,16 @@ Run it on one laptop with the Android emulator. It takes about 15 minutes.
 ## Backlog changes
 
 - Person Z's seven Sprint 4 items in #7: ticked on 2026-11-29.
-- Sprint 4 Agile items: "Test the integrated increment" can be ticked with this review; the others once this review is agreed.
-- Carried to Sprint 5: the AI items under "Known limits and feedback"; the TalkBack pass by hand; deciding `USE_BACKEND` for the demo build. The Sprint 3 and Sprint 4 demos were held on 2026-11-29.
+- Sprint 4 Agile items: "Test the integrated increment" ticked on 2026-11-29; "Review acceptance criteria", "Record defects and feedback" and "Update the backlog based on results" ticked with this review.
+- Carried to Sprint 5, under the #7 items they belong to:
+
+| Item | Sprint 5 item in #7 |
+|---|---|
+| The AI items under "Known limits and feedback" (source order, the Turkish exam-date answer, the quote check in chat, `course` for document tasks, `requirements-dev.txt`) | Person Z: "Verify RAG grounding and citation correctness", "Fix critical AI failures", "Document initial AI evaluation and limitations" |
+| Person Z's review of #81 and #82 | Agile: "Review final pull requests and tests" |
+| The SQLite quick start in `backend/README.md`, and the backend running on Person Z's machine | Person J: "Verify setup instructions" |
+| The TalkBack pass by hand | Person S: "Run UI and end-to-end tests" |
+| Deciding `USE_BACKEND` for the demo build | Person S: "Prepare the user-facing demonstration" |
+| Booking the Sprint 5 demo date | Agile: "Prepare Agile documentation and demonstration materials" |
+
 - Not planned: task extraction from a document in the app (the backend and AI service support it; it isn't a Person S item in #7); web citations (left out of Sprint 4 by agreement).
