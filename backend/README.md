@@ -1,8 +1,26 @@
 # SmartStudent AI backend
 
-FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (v0.4; the Sprint 3 parts follow the v0.5 draft and its "Backend decisions (v0.5)", the Sprint 4 parts its "Backend decisions (Sprint 4)").
+FastAPI + Pydantic + SQLAlchemy + PostgreSQL. It serves the REST API that the Android app uses, as described in [`docs/api-contract.md`](../docs/api-contract.md) (v0.5, with its "Backend decisions (v0.5)" for Sprint 3 and "Backend decisions (Sprint 4)" for documents).
 
-**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, chat, and the MCP server for the AI service. **Sprint 3** adds study plans (generated in a job, confirmed by the student), jobs, the student's weekly free times, the optional `estimated_minutes` on tasks, and the read-only MCP tool `get_availability`. **Sprint 4** adds documents (upload, processing through the AI service, delete), `assistant/ask` with checked citations, citations in chat replies, task extraction from a document as a job, and the read-only MCP tool `list_documents`.
+**Sprint 1** is the foundation: settings, database, models, schemas, migrations, the deadline and time zone rules, and `GET /api/v1/health`. **Sprint 2** adds auth, tasks, `tasks/extract` (through the AI service) and confirming proposals, chat, and the MCP server for the AI service. **Sprint 3** adds study plans (generated in a job, confirmed by the student), jobs, the student's weekly free times, the optional `estimated_minutes` on tasks, and the read-only MCP tool `get_availability`. **Sprint 4** adds documents (upload, processing through the AI service, delete), `assistant/ask` with checked citations, citations in chat replies, task extraction from a document as a job, and the read-only MCP tool `list_documents`. **Sprint 5** tests the whole system: an authorization sweep over every route, integration tests against the real AI service and Ollama, and the [architecture](#architecture) and [testing](#tests) notes below.
+
+## Architecture
+
+```
+Android app ──REST/JSON + Bearer token──▶ Backend (this folder) ──▶ PostgreSQL
+                                            │              ▲
+             /internal/v1/..., internal key │              │ MCP, read only: internal key + X-Student-ID
+                                            ▼              │
+                                     AI service (ai-service/) ──▶ Ollama (qwen2.5:3b, nomic-embed-text), ChromaDB, Tesseract
+```
+
+- **The app talks only to the backend.** It never sees an AI key and never reaches the AI service, MCP or Ollama. Its only credential is the student's access token (HS256 JWT, 24 h).
+- **The backend owns all data** (students, tasks, proposals, chats, free times, plans, jobs, documents and their files). Every row has a `student_id`, and every query filters by the signed-in student, so another student's id is `404`.
+- **The AI service owns no data except document chunks.** The backend calls it at `/internal/v1/...` (`extract-tasks`, `chat`, `plan-advice`, `documents`, `ask`) with the shared `INTERNAL_API_KEY` and the student in `X-Student-ID`. When it needs more (e.g. the student's tasks for a chat), it reads them back over the backend's MCP server, which has only read-only tools and takes the student from the header, never from a tool argument.
+- **The AI proposes, the student decides.** New tasks from the AI are stored as proposals for 24 h and become tasks only through `tasks/proposals/confirm`; a study plan is `proposed` until `study-plans/{id}/confirm`. The AI never writes anything.
+- **AI answers are untrusted input**: `app/ai_client.py` checks and cuts every field, citations may only name documents the backend sent, and any AI failure is a `503` with nothing saved (study plans are then made without advice).
+- **Long work runs in the background inside the server process**: study plan and document extraction jobs (polled through `jobs/{id}`) and document processing (one at a time, polled through `documents/{id}`). No database connection is held while the AI works.
+- **Code layout**: routers (`app/routers/`) check the request and the student, `app/planner.py` is the scheduler (pure functions), `app/study_planning.py`, `app/task_extraction.py` and `app/documents.py` run the background work, `app/uploads.py` checks files, `app/models.py` and `migrations/` define the database. See [Layout](#layout).
 
 ## Endpoints (under `/api/v1`)
 
@@ -67,7 +85,7 @@ No tool takes a `student_id` argument, so a prompt injection can't make the mode
 Decided for contract v0.5 ("Backend decisions (v0.5)", decision 7). `study-plans/generate` checks the request, stores a queued job and answers `202`; the job runs right after the response (a FastAPI background task, `app/study_planning.py`):
 
 1. It loads the open tasks (all, or the chosen ones still open) and the free times, then closes the transaction.
-2. It asks the AI service for advice: `POST {AI_SERVICE_URL}/internal/v1/plan-advice` with `{"student_id", "timezone", "current_time_utc", "start_date", "end_date", "daily_study_minutes", "free_times", "tasks": [Task fields]}`, waiting at most `AI_PLAN_ADVICE_TIMEOUT_SECONDS` (60). It reads `{"summary", "tasks": [{"task_id", "minutes", "rationale"}]}`, in the suggested order. **This interface is proposed to Person Z on issue #9 (section D) and not agreed yet.** Unknown or repeated ids are dropped, minutes are clamped to 15–1440, texts are cut.
+2. It asks the AI service for advice: `POST {AI_SERVICE_URL}/internal/v1/plan-advice` with `{"student_id", "timezone", "current_time_utc", "start_date", "end_date", "daily_study_minutes", "free_times", "tasks": [Task fields]}`, waiting at most `AI_PLAN_ADVICE_TIMEOUT_SECONDS` (60). It reads `{"summary", "tasks": [{"task_id", "minutes", "rationale"}]}`, in the suggested order. (agreed with Person Z on issue #9; his service answers within its own 50 s). Unknown or repeated ids are dropped, minutes are clamped to 15–1440, texts are cut.
 3. `app/planner.py` places the sessions and alone enforces the rules: 30 to 90 minutes with a 15-minute break after each (shorter only for a task that needs less in all; a task is never left with a rest under 30 minutes, so 105 minutes become 75 + 30), no overlaps, only in the free times (local times converted per date, so daylight saving changes keep 09:00 at 09:00; without free times 09:00–21:00), never in the past, within the daily limit, ending before the deadline. The needed time is the student's `estimated_minutes`, else the AI's minutes, else 180/120/60 for high/medium/low priority, rounded up to 15 minutes. The default order is earliest deadline first, then priority; the AI's order is used only if it leaves no more time of tasks with a deadline unplanned. What doesn't fit goes to `unscheduled` with a reason such as "Needs about 6 h, but only 2 h fit before the deadline."
 4. If the AI is down, slow or answers nothing usable, the plan is made the same way without it, and its `summary` says so. The job still succeeds.
 5. The plan is saved as `proposed` for 24 h (`PROPOSAL_TTL_HOURS`); nothing changes until the student confirms it.
@@ -88,7 +106,7 @@ What the planner doesn't do (yet), so nobody relies on it:
 
 ### Documents (Sprint 4)
 
-Decided in the contract's "Backend decisions (Sprint 4)". Text extraction, chunking, embeddings, retrieval and answers are the AI service's (Person Z); the internal calls below follow his design docs but aren't built on his side yet (open question 6), so until then every upload ends `failed` with "This document couldn't be processed. Please try uploading it again." and `assistant/ask` answers `503` when there are ready documents.
+Decided in the contract's "Backend decisions (Sprint 4)". Text extraction, chunking, embeddings (`nomic-embed-text`, ChromaDB), OCR of images (Tesseract), retrieval and answers are the AI service's (Person Z); the internal calls below are built on both sides and checked end to end by `tests/live/` (see [Tests](#tests)).
 
 - **Upload** (`app/uploads.py`, `routers/documents.py`): the body is read in pieces and stops at `MAX_FILE_SIZE_BYTES` (10 MB) whatever `Content-Length` says. The real type comes from the first bytes (PDF, PNG, JPEG; DOCX and XLSX as ZIP files with `word/document.xml` or `xl/workbook.xml`) and must match the part's `Content-Type`. The filename keeps only its last path part, without control characters, at most 255 characters (`document` if nothing is left). The file is stored as `UPLOAD_DIR/<document id>` (default `~/.smartstudent/uploads`, outside the repo); the database keeps only metadata.
 - **Processing** (`app/documents.py`): one document at a time per backend, in a background thread. The backend counts a PDF's pages (`page_count`; over 100 → `failed`), rejects damaged and password-protected PDFs and images over about 20 megapixels, then sends the file to `POST {AI_SERVICE_URL}/internal/v1/documents` (multipart `file`, `document_id`, `filename`, `content_type`; the student in `X-Student-ID`), waiting up to `AI_DOCUMENT_TIMEOUT_SECONDS` (600). `200 {"page_count", "warnings"}` makes it `ready` (the AI's `page_count` is used for DOCX only); `422 {"error_message"}` shows that message; anything else is the generic failure. A document still `processing` 15 minutes after its processing started is reported `failed`; the time spent waiting for its turn doesn't count (a document that never gets its turn fails after `DOCUMENT_QUEUE_STALE_HOURS`, 24).
@@ -114,26 +132,63 @@ alembic upgrade head          # create the tables
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-- Health check: <http://localhost:8000/api/v1/health> → `{"status": "ok"}`
-- API docs (not in production): <http://localhost:8000/api/v1/docs>
+- Health check: <http://127.0.0.1:8000/api/v1/health> → `{"status": "ok"}`
+- API docs (not in production): <http://127.0.0.1:8000/api/v1/docs>
 - From the Android emulator: `http://10.0.2.2:8000/api/v1/`. `--host 0.0.0.0` is needed for that.
+- If port 5432 is already taken by another PostgreSQL, `docker compose up` fails: change the host port in `compose.yaml` (e.g. `127.0.0.1:5433:5432`) and in `DATABASE_URL`.
 
-The server refuses to start without `DATABASE_URL`, `SECRET_KEY` and `INTERNAL_API_KEY`; each secret must be at least 32 random characters. There are no default secrets in the code, so a missing setting can't fall back to a value that is public on GitHub.
+**Without Docker** (a quick local try, not for the demo): SQLite works for everything. Set `DATABASE_URL=sqlite:///C:/smartstudent/dev.db` (any absolute path whose folder exists, so create `C:\smartstudent` first; macOS/Linux `sqlite:////home/you/dev.db`) in `.env`, skip `docker compose`, and run `alembic upgrade head` and `uvicorn` as above.
 
-In code, use `from app.config import settings` (`settings.SECRET_KEY`, `settings.ACCESS_TOKEN_EXPIRE_MINUTES`, …) and `from app.database import get_db, SessionLocal, engine`. All of them are created on first use, not at import, so tests can import any module without a `.env`.
+### The whole system (backend + AI service + Ollama)
+
+Chat, `tasks/extract`, plan advice and documents need Person Z's AI service, which needs Ollama. On one machine:
+
+1. Install [Ollama](https://ollama.com/) and pull the models: `ollama pull qwen2.5:3b` and `ollama pull nomic-embed-text`. For images, install Tesseract OCR and put `tesseract` on `PATH`.
+2. Set up the AI service as in [`ai-service/README.md`](../ai-service/README.md) ("Local Setup & Running"): its own venv, `ai-service/.env` with the **same** `INTERNAL_API_KEY` as `backend/.env` and `BACKEND_MCP_URL=http://127.0.0.1:8000/internal/v1/mcp`, then `uvicorn app.main:app --host 127.0.0.1 --port 8001` in `ai-service/`.
+3. Start the backend as above; its default `AI_SERVICE_URL` is `http://127.0.0.1:8001`.
+4. Check: sign up in the app (or `/api/v1/docs`) and send a chat message such as "What tasks do I have?". A `503` means the AI service or Ollama isn't reachable; its log says which.
+
+Without the AI service the backend still runs: AI calls answer `503`, study plans are made without advice, and uploads end `failed`.
+
+The server refuses to start without `DATABASE_URL`, `SECRET_KEY` and `INTERNAL_API_KEY`; each secret must be at least 32 random characters (the command in `.env.example` makes one). There are no default secrets in the code, so a missing setting can't fall back to a value that is public on GitHub.
+
+In code, use `from app.config import settings` (`settings.SECRET_KEY`, `settings.ACCESS_TOKEN_EXPIRE_MINUTES`, …) and `from app.database import get_db, SessionLocal, engine`. All of them are created on first use, not at import, so tests can import any module without a `.env`. An app made with its own settings (`create_app(settings)`, as in the tests) uses only their `DATABASE_URL`, never the one in `.env`, so running the tests can't touch your database.
 
 ## Tests
 
 ```bash
-pytest
+pytest -W error
 ```
 
-By default the database tests use in-memory SQLite, so no PostgreSQL is needed. To run them on PostgreSQL, point `TEST_DATABASE_URL` at an empty database that the tests may wipe:
+`-W error` turns warnings (e.g. an unclosed database connection) into failures; the suite passes with it. By default the database tests use in-memory SQLite, so no PostgreSQL is needed. To run them on PostgreSQL, point `TEST_DATABASE_URL` at an empty database that the tests may wipe:
 
 ```bash
 docker compose exec db createdb -U smartstudent smartstudent_test
-TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@127.0.0.1:5432/smartstudent_test pytest
+TEST_DATABASE_URL=postgresql+psycopg://smartstudent:smartstudent@127.0.0.1:5432/smartstudent_test pytest -W error
 ```
+
+**How the tests work.** API tests (`api` fixture in `tests/conftest.py`) run the real app through FastAPI's `TestClient` on an empty test database. The AI service is replaced at the HTTP level by `FakeAIService`, so the real `AIClient` (request bodies, headers, timeouts, answer checks) is what gets tested; `fake_ai.routes[(method, path)]` answers each internal call. Time comes from `app.state.clock`, so expiry rules are tested with a fixed clock. MCP tests send the same JSON-RPC requests as the AI service's MCP client. Documents are processed inline in tests (`app.state.documents.inline = True`).
+
+| File | Covers |
+|---|---|
+| `test_auth.py`, `test_errors.py`, `test_app.py` | sign-up, sign-in, tokens (`401`, never `403`), error bodies, settings and secrets, startup |
+| `test_authorization.py` | **every route** (from the OpenAPI schema, so a new route can't be missed): `401` without a token; another student's ids are `404` (plan `task_ids`: `422`) and change nothing; lists show only the caller's data; nothing the AI proposes is saved before the student confirms; MCP tools see only the student of the header |
+| `test_tasks.py`, `test_deadlines.py`, `test_schemas.py`, `test_models.py` | tasks, deadline rules, request/response shapes, database constraints |
+| `test_proposals.py`, `test_ai_client.py` | `tasks/extract`, confirming proposals (all or nothing, `409`, `410`), checks on the AI's answers |
+| `test_chat.py`, `test_chat_schemas.py` | chat, history, retries with `client_message_id`, citations |
+| `test_availability.py`, `test_study_plans.py`, `test_planner.py` | free times, plan jobs, the scheduler's rules, planning with and without AI advice |
+| `test_documents.py` | uploads (size, type, ZIP, pages, pixels), processing, delete and AI-side retries, `assistant/ask`, document extraction jobs |
+| `test_mcp.py` | the MCP tools, internal key and `X-Student-ID` checks |
+| `test_migrations.py` | the migrations build the same schema as the models |
+| `live/test_live_system.py` | the real system, see below (skipped unless `LIVE_API_URL` is set) |
+
+**Live system tests** (`tests/live/`) talk over HTTP to a running backend, Person Z's AI service and Ollama, like the app does: text extraction and confirming, chat reading the student's own tasks over MCP (and not another student's), a chat proposal not being saved, a study plan that used the AI's advice, and a document's whole life (processing, a grounded answer with citations only to that document, chat citations, extraction from it, another student getting nothing even when asking the AI service directly, and no chunks left after the delete), and the two ways an upload fails: a damaged PDF at the backend's own check, and a PDF without text (like a scan) rejected by the AI service, whose reason must reach the student unchanged. Model answers vary, so they check what the backend guarantees and only the plainest facts of the answers. Start the system as in "The whole system" above, on a throwaway database (the tests sign up new students), then:
+
+```bash
+LIVE_API_URL=http://127.0.0.1:8000/api/v1 LIVE_AI_URL=http://127.0.0.1:8001 LIVE_INTERNAL_API_KEY=<the shared key> pytest -W error tests/live
+```
+
+`LIVE_AI_URL` and the key are optional; without them the direct AI-service checks are left out. With a warm model on a GPU they take about 15 s; the first call after Ollama loads a model can take a minute.
 
 Use `127.0.0.1` in database URLs, not `localhost`: `compose.yaml` publishes PostgreSQL on IPv4 only, and on Windows `localhost` tries IPv6 (`::1`) first, which can make every new connection take 30 s. The same goes for `AI_SERVICE_URL` (default `http://127.0.0.1:8001`): through `localhost` each AI call took about 2 s longer. If port 5432 is already taken by another PostgreSQL, change the host port in `compose.yaml` (e.g. `127.0.0.1:5433:5432`) and in the URLs.
 
@@ -165,7 +220,7 @@ backend/
     deadlines.py   date-only deadlines and PATCH rules (pure functions)
     timezones.py   X-Timezone header → ZoneInfo (RequestZone dependency)
   migrations/      Alembic; one file per schema change
-  tests/
+  tests/           conftest.py (fixtures, FakeAIService); live/ the live system tests
 ```
 
 ## Rules from the contract that the code enforces

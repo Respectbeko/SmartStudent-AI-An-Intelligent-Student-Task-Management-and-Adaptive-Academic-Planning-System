@@ -1,9 +1,15 @@
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.database import Base, make_engine
 from app.main import create_app
+from app.models import Student
 from tests.conftest import TEST_INTERNAL_KEY, TEST_SECRET
 
 
@@ -126,3 +132,51 @@ def test_engine_and_session_local_can_be_imported_by_name(monkeypatch: pytest.Mo
         database.get_engine().dispose()
         for cache in caches:
             cache.cache_clear()
+
+
+def test_an_app_with_its_own_settings_never_opens_the_configured_database(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A developer's backend/.env (here: the environment) names their own
+    # database; an app made with other settings, as in the tests, must use
+    # those settings' database for requests and for its startup, never that one.
+    import app.config as config
+    import app.database as database
+
+    developer_db = tmp_path / "developer.db"
+    app_db = tmp_path / "app.db"
+    for path in (developer_db, app_db):
+        engine = make_engine(f"sqlite:///{path.as_posix()}")
+        Base.metadata.create_all(engine)
+        engine.dispose()
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{developer_db.as_posix()}")
+    monkeypatch.setenv("SECRET_KEY", TEST_SECRET)
+    monkeypatch.setenv("INTERNAL_API_KEY", TEST_INTERNAL_KEY)
+    caches = (config.get_settings, database.get_engine, database.get_session_factory)
+    for cache in caches:
+        cache.cache_clear()
+    settings = Settings(
+        ENVIRONMENT="test", DATABASE_URL=f"sqlite:///{app_db.as_posix()}", SECRET_KEY=TEST_SECRET,
+        INTERNAL_API_KEY=TEST_INTERNAL_KEY, _env_file=None,  # type: ignore[call-arg]
+    )
+    try:
+        with TestClient(create_app(settings)) as client:
+            response = client.post(
+                "/api/v1/auth/register",
+                json={"email": "ada@uni.edu", "password": "correct horse battery", "full_name": "Ada Lovelace"},
+            )
+            assert response.status_code == 201, response.text
+    finally:
+        for cache in caches:
+            cache.cache_clear()
+
+    def emails(path: Path) -> list[str]:
+        engine = make_engine(f"sqlite:///{path.as_posix()}")
+        try:
+            with Session(engine) as session:
+                return list(session.scalars(select(Student.email)))
+        finally:
+            engine.dispose()
+
+    assert emails(app_db) == ["ada@uni.edu"]
+    assert emails(developer_db) == []
