@@ -382,9 +382,12 @@ class ReplyAgent:
         )
 
         # Citations are the chunks the answer rests on; an answer that says
-        # the documents don't hold the answer rests on nothing.
+        # the documents don't hold the answer rests on nothing, and neither
+        # does one the model wrote from its own knowledge.
         if state.document_chunks and not qa.admits_absent(state.reply):
-            state.citations = qa.citations_from_chunks(state.document_chunks)
+            state.citations = qa.citations_from_chunks(
+                qa.chunks_the_reply_uses(state.reply, state.document_chunks)
+            )
 
         state.record(
             self.name,

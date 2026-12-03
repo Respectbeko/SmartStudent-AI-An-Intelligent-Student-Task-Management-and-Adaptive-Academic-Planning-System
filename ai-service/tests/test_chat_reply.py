@@ -7,7 +7,9 @@ from app import config, main
 from app.agents import chat_reply, task_extraction
 from app.agents.chat_reply import (
     CANNOT_CHANGE_REPLY,
+    CANT_CHECK_REPLY,
     EMPTY_REPLY,
+    asks_about_current_events,
     claims_a_change,
     generate_chat_reply,
     to_plain_text,
@@ -223,3 +225,68 @@ def test_reply_that_claims_a_change_is_replaced(monkeypatch):
     assert _reply(message="The physics report is due Wednesday") == (
         CANNOT_CHANGE_REPLY
     )
+
+
+# --- sports results and current events -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "who won the world cup 2022?",
+        "Who won the 2018 World Cup final and what was the score?",
+        "who is the current US president?",
+        "who won the champions league last year?",
+        "What is the price of bitcoin?",
+        "what was the score of the Super Bowl",
+        "Who is the president of France?",
+        "What's the weather today?",
+        "latest news?",
+        "who won the US election",
+        "Which team won the Premier League this year?",
+    ],
+)
+def test_current_event_questions_are_recognised(message):
+    assert asks_about_current_events(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Explain round robin scheduling",
+        "What is the score function in game theory?",
+        "Explain leader election in distributed systems",
+        "Who was the first president of the United States?",
+        "What is tournament selection in genetic algorithms?",
+        "When is my final exam?",
+        "What is the current in a circuit with 10 ohms and 5 volts?",
+        "How do I study for the final now?",
+        "Explain the price elasticity of demand",
+        "How does the news feed algorithm rank posts?",
+        "what is the current ratio in accounting?",
+        "I have a physics exam on Friday",
+    ],
+)
+def test_study_questions_are_not_taken_for_current_events(message):
+    assert not asks_about_current_events(message)
+
+
+def test_a_current_event_question_never_reaches_the_model(monkeypatch):
+    """qwen2.5:3b answered "Argentina beat France 3-0" for the 2022 final."""
+
+    captured = _fake_ollama(
+        monkeypatch, content="Argentina defeated France 3-0 in the final."
+    )
+
+    assert _reply(message="who won the world cup 2022?") == CANT_CHECK_REPLY
+    assert "messages" not in captured
+
+
+def test_the_prompt_tells_the_model_it_cannot_check_current_events(monkeypatch):
+    captured = _fake_ollama(monkeypatch)
+
+    _reply()
+
+    system = captured["messages"][0]["content"]
+    assert "no internet access" in system
+    assert "sports results" in system
