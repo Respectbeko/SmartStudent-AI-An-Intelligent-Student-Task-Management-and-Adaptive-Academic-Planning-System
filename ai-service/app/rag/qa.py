@@ -249,6 +249,71 @@ def admits_absent(answer: str) -> bool:
     return bool(_NOT_FOUND.search(first))
 
 
+# A chat reply rests on a chunk only when it shares enough of the chunk's
+# words. Measured live (qwen2.5:3b, a 20-page lecture PDF): replies drawn
+# from the lecture shared 7 to 19 such words with most of its chunks;
+# "who won the world cup 2022?", "capital of France?" and "hello" shared
+# none, "what is ai?" and round-robin scheduling at most 6 with a single
+# chunk. A short reply ("The midterm is 30% of the grade.") counts when
+# most of its own words are in the chunk.
+CHAT_GROUNDING_MIN_WORDS = 8
+CHAT_GROUNDING_SHORT_MIN_WORDS = 3
+CHAT_GROUNDING_SHORT_SHARE = 0.4
+
+# Words that say nothing about where a reply comes from. Only words of four
+# letters or more are compared, so shorter ones need no listing.
+_GENERIC_WORDS = frozenset(
+    "about above after again also another based because been before being "
+    "below between both called cannot could does doing down during each "
+    "example first from further have having help helps here into itself "
+    "just known like make many more most much must only other over same "
+    "should some such than that their them then there these they this "
+    "those through time times under until used uses using very well were "
+    "what when where which while will with would your".split()
+)
+
+
+def _content_words(text: str) -> set[str]:
+    """The distinctive words of a text: four letters or more, not generic,
+    with a plural "s" dropped."""
+
+    return {
+        word[:-1] if len(word) > 4 and word.endswith("s") else word
+        for word in re.findall(r"[^\W\d_]{4,}", text.casefold())
+        if word not in _GENERIC_WORDS
+    }
+
+
+def chunks_the_reply_uses(
+    reply: str, chunks: list[RetrievedChunk]
+) -> list[RetrievedChunk]:
+    """The chunks a chat reply is really drawn from, in their order.
+
+    Retrieval always returns the nearest chunks, also for a question the
+    documents have nothing to do with, and the model then answers from its
+    own knowledge. Citing those chunks would show unrelated pages as the
+    answer's sources.
+    """
+
+    reply_words = _content_words(reply)
+
+    if not reply_words:
+        return []
+
+    used = []
+
+    for chunk in chunks:
+        shared = len(reply_words & _content_words(chunk.text))
+
+        if shared >= CHAT_GROUNDING_MIN_WORDS or (
+            shared >= CHAT_GROUNDING_SHORT_MIN_WORDS
+            and shared >= CHAT_GROUNDING_SHORT_SHARE * len(reply_words)
+        ):
+            used.append(chunk)
+
+    return used
+
+
 def citations_from_chunks(
     chunks: list[RetrievedChunk],
     limit: int = CITATION_LIMIT,

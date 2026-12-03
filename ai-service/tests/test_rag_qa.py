@@ -631,6 +631,74 @@ def test_chat_is_grounded_in_the_documents(chroma, monkeypatch):
     assert captured["document_chunks"][0].location == "page 1"
 
 
+def test_chat_does_not_cite_pages_an_unrelated_reply_never_used(
+    chroma, monkeypatch
+):
+    """Retrieval always finds the nearest chunks; a reply the model wrote
+    from its own knowledge must not show them as its sources."""
+
+    _ingest(SYLLABUS.read_bytes(), PDF)
+    monkeypatch.setattr(config, "INTERNAL_API_KEY", INTERNAL_KEY)
+    captured = {}
+
+    def fake_reply(**kwargs):
+        captured.update(kwargs)
+        return "The capital of France is Paris."
+
+    monkeypatch.setattr(main, "generate_chat_reply", fake_reply)
+
+    response = TestClient(main.app).post(
+        "/internal/v1/chat",
+        headers=HEADERS,
+        json={
+            **CHAT_BODY,
+            "message": "What is the capital of France?",
+            "document_ids": [DOCUMENT_ID],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["citations"] == []
+
+
+def test_a_reply_uses_only_the_chunks_it_shares_words_with():
+    lecture = retriever.RetrievedChunk(
+        chunk_id="c1",
+        document_id=DOCUMENT_ID,
+        filename="lecture.pdf",
+        page=10,
+        location="page 10",
+        text=(
+            "A Petri net is a bipartite graph consisting of places and "
+            "transitions. Tokens flow through the network, governed by the "
+            "firing rule; the state is the distribution of tokens over places."
+        ),
+    )
+    other = retriever.RetrievedChunk(
+        chunk_id="c2",
+        document_id=DOCUMENT_ID,
+        filename="lecture.pdf",
+        page=6,
+        location="page 6",
+        text="Business process modeling notation uses gateways for routing.",
+    )
+    petri_reply = (
+        "A Petri net has places and transitions. Tokens flow between places, "
+        "and the firing rule decides when a transition consumes and produces "
+        "tokens, so the distribution of tokens is the state of the network."
+    )
+
+    assert qa.chunks_the_reply_uses(petri_reply, [lecture, other]) == [lecture]
+    assert qa.chunks_the_reply_uses(
+        "Argentina won the 2022 World Cup.", [lecture, other]
+    ) == []
+    # A short reply counts when most of its own words are in the chunk.
+    assert qa.chunks_the_reply_uses(
+        "Petri net tokens follow the firing rule.", [lecture, other]
+    ) == [lecture]
+    assert qa.chunks_the_reply_uses("", [lecture]) == []
+
+
 def test_chat_keeps_the_excerpts_in_the_prompt(chroma, monkeypatch):
     """The real reply generator builds the prompt, so the excerpts in it
     are the ones the retrieval found."""

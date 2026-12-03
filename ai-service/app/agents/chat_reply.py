@@ -24,6 +24,64 @@ EMPTY_REPLY = (
     "Could you rephrase your question?"
 )
 
+# Sports results and current events: the model has no internet access, and
+# qwen2.5:3b answered them confidently and wrongly ("Argentina beat France
+# 3-0" for the 2022 World Cup final, a different Champions League winner on
+# every run, "Joe Biden" as the current US president), whatever the prompt
+# said. These questions get a fixed reply and the model is not asked.
+CANT_CHECK_REPLY = (
+    "I can't check sports results, news or other current events, so I "
+    "might give you a wrong answer. Please look it up on a reliable news "
+    "source. I'm happy to help with your studies, though!"
+)
+
+# Only named competitions: "game", "match", "score" and "tournament" are
+# also study words (game theory, pattern matching, tournament selection).
+_COMPETITION = (
+    r"(?:world\s+cup|champions\s+league|europa\s+league|premier\s+league|"
+    r"la\s+liga|bundesliga|s[üu]per\s+lig|euro\s+\d{4}|olympics?|"
+    r"olympic\s+games|super\s+bowl|nba\s+finals?|stanley\s+cup|"
+    r"grand\s+prix|formula\s*(?:1|one)|wimbledon|ballon\s+d'?or)"
+)
+_RESULT = r"(?:who\s+won|winners?|won|wins|score|final|champions?)"
+
+_SPORTS_RESULT = re.compile(
+    rf"\b{_RESULT}\b.*\b{_COMPETITION}|\b{_COMPETITION}.*\b{_RESULT}\b",
+    re.IGNORECASE,
+)
+
+# Who holds an office now, what something costs now, today's news. Not
+# "the first president of" or "leader election": history and study topics.
+_NOW = (
+    r"(?:current|currently|now|today|latest|this\s+year|last\s+year|"
+    r"right\s+now|at\s+the\s+moment)"
+)
+_OFFICE_OR_PRICE = (
+    r"(?:president|prime\s+minister|chancellor|pope|"
+    r"price\s+of|exchange\s+rate|bitcoin|stock\s+price|weather|news|"
+    r"headlines?)"
+)
+
+_CURRENT_EVENT = re.compile(
+    rf"\b{_NOW}\b.*\b{_OFFICE_OR_PRICE}\b|"
+    rf"\b{_OFFICE_OR_PRICE}\b.*\b{_NOW}\b|"
+    r"\bwho\s+(?:is|'s)\s+the\s+(?:president|prime\s+minister|chancellor)"
+    r"\s+of\b|"
+    r"\b(?:price|value)\s+of\s+(?:bitcoin|gold|the\s+dollar|the\s+euro)\b|"
+    r"\bwho\s+won\s+the\s+(?:\w+\s+){0,3}elections?\b",
+    re.IGNORECASE,
+)
+
+
+def asks_about_current_events(message: str) -> bool:
+    """Whether the message asks for a sports result or a current-event fact
+    the model can't know reliably."""
+
+    text = " ".join((message or "").split())
+
+    return bool(_SPORTS_RESULT.search(text) or _CURRENT_EVENT.search(text))
+
+
 SYSTEM_PROMPT = (
     "You are SmartStudent AI, a friendly study assistant for university "
     "students, inside the SmartStudent app.\n\n"
@@ -39,7 +97,13 @@ SYSTEM_PROMPT = (
     "tables, no code fences. Simple lists with '1.' or '-' are fine.\n"
     "5. If you are not sure, say so. Never invent facts, sources, grades, "
     "course details or deadlines.\n"
-    "6. For a greeting or small talk, answer briefly and say what you can "
+    # qwen2.5:3b answered "who won the world cup 2022?" with "Argentina,
+    # 3-0 against France" (it was 3-3, Argentina on penalties).
+    "6. You have no internet access and your knowledge may be wrong or out "
+    "of date. For sports results, news, elections, prices or other recent "
+    "events, do not give winners, scores, dates or numbers: say briefly "
+    "that you can't check such facts and suggest a reliable source.\n"
+    "7. For a greeting or small talk, answer briefly and say what you can "
     "help with: explaining course topics, study tips, listing the student's "
     "tasks, and turning messages like 'I have a physics exam on Friday' into "
     "suggested tasks.\n\n"
@@ -155,6 +219,9 @@ def generate_chat_reply(
     OllamaUnavailableError when the model can't be used, which the endpoint
     turns into a 503 like every other model failure.
     """
+
+    if asks_about_current_events(message):
+        return CANT_CHECK_REPLY
 
     system = SYSTEM_PROMPT.format(
         time_context=_build_time_context(timezone_name, current_time_utc),
